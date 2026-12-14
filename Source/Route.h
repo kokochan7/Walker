@@ -127,6 +127,12 @@ struct Grid{
         if(cx>=0&&cx<vw&&cy>=0&&cy<vh)visited[cy*vw+cx]=2;
     }
 
+    bool chunkVisited(Cell p)const{
+        if(!visited)return false;
+        int cx=p.x/16,cy=p.y/16;
+        return cx>=0&&cx<vw&&cy>=0&&cy<vh&&visited[cy*vw+cx]!=0;
+    }
+
     // Find nearest unvisited walkable chunk for exploration fallback.
     bool findFrontier(Cell player,Cell& out)const{
         if(!visited||!data)return false;
@@ -234,6 +240,22 @@ struct Grid{
                 if(++blockedStreak>=2)return false;
             }else blockedStreak=0;
         }
+        return true;
+    }
+
+    // Interactable LOS & stand-point: large world props (Rare Supplies, wagons, Strongboxes,
+    // Shrines, Effigies) often sit 3-7 cells inside an unwalkable collision footprint.
+    // Snap to the nearest walkable floor cell adjacent to the prop and verify LOS to it.
+    bool clearInteractLine(Cell player,Cell target,Cell& approachOut)const{
+        if(clearSpellLine(player,target)){
+            approachOut=target;
+            if(!walk(approachOut))snap(approachOut,10);
+            return true;
+        }
+        Cell stand=target;
+        if(!snap(stand,10))return false;
+        if(!clearSpellLine(player,stand))return false;
+        approachOut=stand;
         return true;
     }
 };

@@ -1,7 +1,7 @@
 PASS shared Universal CRT heap imports (api-ms-win-crt-heap-l1-1-0.dll) and no legacy msvcrt dependency
 PASS Windows x64 COFF DLL exports (CreatePlugin, DestroyPlugin, PluginSDK_AttachHost, PluginSDK_BindImGui, PluginSDK_GetInfo)
 PASS Windows x64 Checks.cpp compilation clean
-PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.3.0
+PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.4.0
 PASS Grid builds 2x2 coarse & visited grids
 PASS Long path uses 2x2 coarse A*
 PASS 2x2 coarse A* detours wall rapidly
@@ -129,3 +129,26 @@ PASS Walker.ini persists continuousCast, kiteAlwaysStrafe, entangleLead, and sho
 PASS DrawSettings renders cleanly with all 2.3.0 controls
 
 SUMMARY: 17 passed, 0 failed
+
+PASS PluginSDK_GetInfo version is 2.4.0
+PASS 2.4.0 defaults: lootYieldEnabled=true, lootRange=40, lootWaitMs=650, interactRange=35
+PASS Toggle-to-run enabled cleanly
+PASS Rare Supplies deep inside unwalkable wagon is detected via clearInteractLine, snapped to walkable edge, and clicked
+PASS Rare Supplies >22c away approaches walkable floor edge with WASD before clicking
+PASS Solid dungeon wall between player and Rare Supplies still blocks interaction
+PASS Setup: combat holds cast key before loot appears
+PASS Priority 1 (Looting) overrides Interact & Combat and releases WASD + held cast key
+PASS Item pickup by Pick My Loot increments lootPickedCount and extends loot yield window
+PASS External Left Click while loot is nearby extends Pick My Loot yield window
+PASS After lootWaitMs expiry, untouched item is marked seen and Priority 2 (Rare Supplies) beats Combat
+PASS Hidden loot-filter item never pauses Walker; opened chest falls through to Priority 3a (Combat)
+PASS Safety guard steps out of lethal Ground Effect even when unseen loot is nearby
+PASS NavAuto Priority 1: Explore (GoalFrontier) chosen before distant Monsters and Boss room
+PASS NavAuto Priority 2: Monsters (GoalMonster) chosen after map is explored and before Boss room
+PASS NavAuto Priority 3: Boss (GoalAreaRoom) chosen after Exploration and Monsters are complete
+PASS NavBossOnly still navigates directly to Boss room
+PASS Walker.ini persists lootYieldEnabled, lootRange, and lootWaitMs
+PASS DrawSettings and DrawUI render cleanly with LOOTING HUD state and Loot range ring
+
+SUMMARY: 19 passed, 0 failed
+

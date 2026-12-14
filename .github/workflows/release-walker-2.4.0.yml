@@ -1,0 +1,25 @@
+name: Publish Walker 2.4.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-2.4.0.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo '89c31857ce47ecccd3af82cb9d0deeef80c218f6c99c40777b38b226bd6ba9b4  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo '37d99f9414e7e1fd28e90f84ea537bb5eb802e563b1080e67f4057033e5d5a64  Walker.dll' | sha256sum -c -
+          gh release create v2.4.0 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 2.4.0' --notes 'Walker 2.4.0 fixes Rare Supplies and Magic Chest interaction inside unwalkable world props (wagons/crates/barricades) via clearInteractLine walkable-edge snapping and approach-then-click, establishes strict global priority order (Priority 1: Looting / Pick My Loot yield with SDK Targetable loot-filter awareness, pickup extension, and anti-freeze expiry -> Priority 2: Auto-Interact Chests/Supplies/Shrines/Effigies/Pots -> Priority 3: Walker Combat & Navigation), and changes Auto navigation mode to Explore -> Monsters -> Boss (with visited-chunk frontier handoff). Close POEFixer and update via Plugins -> Plugin Manager / Add from GitHub, or extract Walker.zip beside Fixer.exe. Confirm WALKER 2.4.0 in Settings.'

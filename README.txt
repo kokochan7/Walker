@@ -1,4 +1,32 @@
-Walker 2.3.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 2.4.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 2.4.0
+- Fixed Unwalkable-Prop Detection (Rare Supplies, Chests inside Wagons/Crates):
+  * Replaced strict wall-raycast LOS on interactables with clearInteractLine,
+    which snaps objects resting inside unwalkable collision footprints (wagons,
+    barricades, shrines, chests) to the nearest walkable approach floor cell
+    and verifies line-of-sight to that edge.
+  * Unopened Magic/Rare Chests and Supplies (including sleeping static chests
+    and chests with visible labels) now get high-priority scoring and smooth
+    approach-and-click behavior (default interact range raised to 35 cells).
+- Global Priority Order (Looting -> Interactions -> Combat -> Exploration):
+  * Priority 1 — Looting (Pick My Loot): detects filter-visible ground items
+    via SDK Targetable (hidden loot-filter trash never pauses Walker), yields
+    movement and casting briefly so Pick My Loot can click items cleanly,
+    extends the window when an item is picked up or Left Click is pressed, and
+    automatically marks untouched items as seen so Walker never freezes if
+    Pick My Loot is turned off or skips an item. Adds a "LOOTING" HUD pill and
+    optional mint-green Loot range ring.
+  * Priority 2 — Auto-Interact: Chests, Rare Supplies, Shrines, Effigies,
+    Pots/Breakables, and Altars now take priority over engaging monsters and
+    exploring when safe from Ground Effects.
+  * Priority 3 — Walker (Combat -> Navigation): engages enemies (Unique ->
+    Rare -> Magic -> Normal) with simultaneous Entangle move+cast kiting, then
+    navigates the map.
+- Auto Navigation Mode Order Updated to (Explore -> Monsters -> Boss):
+  * "Auto" mode now explores the map frontier first, clears discovered
+    monsters second, and heads to the Boss / Checkpoint / Boss Room last.
+    (Use "Boss Only" to rush directly to the boss.)
 
 What's new in 2.3.0
 - True Simultaneous Move & Cast (Entangle-Optimized):
@@ -78,7 +106,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.3.0 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.4.0 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

@@ -31,13 +31,21 @@ enum InteractKind : int {
 
 struct InteractCand {
     unsigned id;
-    int d;      // squared grid distance to player
-    int score;  // lower is higher priority
-    int kind;   // InteractKind
+    int d;          // squared grid distance from player to prop center
+    int approachD;  // squared grid distance from player to nearest walkable stand-point
+    int score;      // lower is higher priority
+    int kind;       // InteractKind
     Cell p;
+    Cell approach;  // nearest walkable floor cell adjacent to prop (for wagons/Supplies/chests)
     float x,y;
     bool hasScreen;
     uintptr_t chest,shrine,targetable,transitionable;
+};
+
+struct LootCand {
+    unsigned id;
+    int d;
+    uintptr_t targetable;
 };
 
 struct InteractRecord {
@@ -63,7 +71,7 @@ struct SkillBarSlot {
 };
 
 enum NavMode : int {
-    NavAuto = 0,         // Boss/Room/Tile -> Nearest Monster -> Unexplored Frontier
+    NavAuto = 0,         // Explore -> Monsters -> Boss
     NavBossOnly = 1,     // Boss/Room/Tile/Checkpoint only
     NavClearExplore = 2, // Nearest Monster -> Unexplored Frontier
     NavCombatOnly = 3,   // Combat casting only (no walking)
@@ -106,9 +114,14 @@ struct Logic {
     bool dodgeOnHazard=true;
     bool dodgeOnThreat=true;
 
+    // Looting priority configuration (Pick My Loot / external auto-looter yield)
+    bool lootYieldEnabled=true;
+    int lootRange=40;
+    int lootWaitMs=650;
+
     // Auto-interact configuration synced from WalkerConfig
     bool interactEnabled=true;
-    int interactRange=30;
+    int interactRange=35;
     bool interactShrines=true;
     bool interactChests=true;
     bool interactPots=true;
@@ -159,10 +172,26 @@ struct Logic {
     float prevKiteDx=0,prevKiteDy=0;
     int orbitSign=1; // +1 or -1 for fluid tangential orbital kiting
 
-    // Nearby world interactables (Chests, Shrines, Effigies, Supplies, Pots)
+    // Priority 1: Filter-visible ground loot tracking (Pick My Loot yield)
+    static constexpr int kMaxLoot=64;
+    static constexpr int kMaxSeenLoot=128;
+    LootCand curLoot[kMaxLoot]={};
+    int nCurLoot=0;
+    unsigned prevLootIds[kMaxLoot]={};
+    int nPrevLoot=0;
+    unsigned pendingLootIds[kMaxLoot]={};
+    int nPendingLoot=0;
+    unsigned seenLootIds[kMaxSeenLoot]={};
+    int seenLootHead=0;
+    int nearbyLootCount=0;
+    unsigned lootPickedCount=0;
+    U64 lootWaitUntil=0;
+    bool lootWaitActive=false;
+
+    // Priority 2: Nearby world interactables (Chests, Rare Supplies, Shrines, Effigies, Pots)
     static constexpr int kMaxInteract=12;
     static constexpr int kMaxInteractRec=32;
-    static constexpr int kInteractClickDist=20; // cells within which clicking directly works
+    static constexpr int kInteractClickDist=22; // cells from prop/walkable edge within which clicking works
     InteractCand interacts[kMaxInteract]={};
     int nInteract=0;
     InteractRecord interactRecs[kMaxInteractRec]={};
@@ -171,6 +200,9 @@ struct Logic {
     int interactKind=InteractNone;
     int interactDistSq=0;
     Cell interactCell{};
+    Cell interactApproach{};
+    float interactApproachX=0,interactApproachY=0;
+    bool hasInteractApproachScreen=false;
 
     // Goal tracking (supports multiple boss room/tile candidates without deadlocking)
     static constexpr int kMaxCands=8;
@@ -200,7 +232,7 @@ struct Logic {
     float aimVelX=0,aimVelY=0;
     U64 prevAimAt=0;
     bool aimLeadApplied=false;
-    // 0 idle, 1 combat, 2 navigation / hazard evasion, 3 world interactable
+    // 0 idle, 1 combat, 2 navigation / hazard evasion, 3 world interactable, 4 looting (Pick My Loot)
     int intent=0;
     float cachedScale=0;
 
@@ -232,11 +264,13 @@ struct Logic {
         nearestMonsterDist=0x3fffffff;
         candCount=0;goalKind=GoalNone;
         roomsTotal=roomsMatched=0;roomRevision=0;
-        nHit=nHazard=nInteract=matched=tiles=intent=0;
+        nHit=nHazard=nInteract=nCurLoot=nPrevLoot=nPendingLoot=matched=tiles=intent=0;
+        seenLootHead=0;nearbyLootCount=0;lootWaitUntil=0;lootWaitActive=false;
+        for(int i=0;i<kMaxSeenLoot;++i)seenLootIds[i]=0;
         lastScan=gridRetry=skillScanAt=uiScanAt=0;
         zone=0;aimId=stickyId=0;aimRarity=0;aimTier=3;
         prevAimId=0;prevAimWx=prevAimWy=aimVelX=aimVelY=0;prevAimAt=0;aimLeadApplied=false;
-        interactId=0;interactKind=InteractNone;interactDistSq=0;
+        interactId=0;interactKind=InteractNone;interactDistSq=0;hasInteractApproachScreen=false;
         for(int i=0;i<kMaxInteractRec;++i)interactRecs[i]={};
         cachedScale=0;areaDirty=false;
         playerUsingAbility=playerMoving=deathScreenOpen=hostAutoActive=false;
@@ -443,6 +477,26 @@ struct Logic {
         interactRecs[slot].ignoreUntil=now+durationMs;
     }
 
+    bool isLootSeen(unsigned id)const{
+        for(int i=0;i<kMaxSeenLoot;++i){
+            if(seenLootIds[i]==id)return true;
+        }
+        return false;
+    }
+
+    void markLootSeen(unsigned id){
+        if(!id||isLootSeen(id))return;
+        seenLootIds[seenLootHead]=id;
+        seenLootHead=(seenLootHead+1)%kMaxSeenLoot;
+    }
+
+    void extendLootWindow(U64 now){
+        if(!lootYieldEnabled)return;
+        U64 until=now+(U64)lootWaitMs;
+        if(until>lootWaitUntil)lootWaitUntil=until;
+        lootWaitActive=(now<lootWaitUntil);
+    }
+
     static int visitEntity(const EntityInfoAbi* e,const ComponentAddressesAbi* c,void* u){
         if(!e||!e->is_valid)return 1;
         auto& b=*(Logic*)u;
@@ -456,21 +510,29 @@ struct Logic {
                 b.addHazard(p,16.f,e->world_x,e->world_y,e->world_z,"DeliriumBomb");
                 return 1;
             }
-            // Never interact with items, players, NPCs, or area transitions.
-            if(e->entity_type==PSDK_ENTITY_TYPE_ITEM||e->entity_type==PSDK_ENTITY_TYPE_PLAYER)return 1;
+            // 2. Ground loot tracking for Pick My Loot (Priority 1 yield)
+            if(e->entity_type==PSDK_ENTITY_TYPE_ITEM){
+                if(b.lootYieldEnabled&&e->id&&c&&c->targetable&&d<=b.lootRange*b.lootRange&&b.nCurLoot<kMaxLoot){
+                    b.curLoot[b.nCurLoot++]={e->id,d,c->targetable};
+                }
+                return 1;
+            }
+            if(e->entity_type==PSDK_ENTITY_TYPE_PLAYER)return 1;
 
             bool wantHazard=b.avoidGroundEffects&&b.nHazard<kMaxHazards&&d<=55*55;
-            bool isInteractType=(e->entity_type==PSDK_ENTITY_TYPE_SHRINE||
-                                 e->entity_type==PSDK_ENTITY_TYPE_CHEST||
+            bool isChestOrShrine=(e->entity_type==PSDK_ENTITY_TYPE_SHRINE||
+                                  e->entity_type==PSDK_ENTITY_TYPE_CHEST||
+                                  (c&&(c->chest||c->shrine)));
+            bool isInteractType=(isChestOrShrine||
                                  e->entity_type==PSDK_ENTITY_TYPE_AZMERI_WISP||
-                                 e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT||
-                                 (c&&(c->chest||c->shrine)));
+                                 e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT);
             bool blockedType=(e->entity_type==PSDK_ENTITY_TYPE_NPC||
                               e->entity_type==PSDK_ENTITY_TYPE_AREA_TRANSITION);
-            bool wantInteract=b.interactEnabled&&!blockedType&&isInteractType&&
+            // Note: static Chests/Supplies/Shrines may report is_sleeping!=0; never drop them on is_sleeping!
+            bool allowSleep=isChestOrShrine||!e->is_sleeping;
+            bool wantInteract=b.interactEnabled&&!blockedType&&isInteractType&&allowSleep&&
                               c&&(c->targetable||c->chest||c->shrine)&&
-                              e->id&&!e->is_sleeping&&
-                              e->entity_state!=PSDK_ENTITY_STATE_USELESS&&
+                              e->id&&e->entity_state!=PSDK_ENTITY_STATE_USELESS&&
                               d<=b.interactRange*b.interactRange&&
                               !b.isInteractIgnored(e->id,b.scanNow);
 
@@ -503,12 +565,13 @@ struct Logic {
                 }
             }
 
-            // 2. Nearby world interactables: Shrines, Chests, Strongboxes, Supplies, Pots, Effigies, Wisps.
+            // 3. Nearby world interactables: Shrines, Rare Supplies, Chests, Strongboxes, Pots, Effigies, Wisps.
             if(wantInteract){
                 if(hasPath&&isExcludedInteractPath(buf))return 1;
                 int kind=InteractNone;
                 bool highValueChest=(e->entity_subtype>=PSDK_ENTITY_SUBTYPE_CHEST_MAGIC&&
-                                     e->entity_subtype<=PSDK_ENTITY_SUBTYPE_OMEN_CHEST);
+                                     e->entity_subtype<=PSDK_ENTITY_SUBTYPE_OMEN_CHEST)||
+                                    (e->rarity>=1&&(e->entity_type==PSDK_ENTITY_TYPE_CHEST||c->chest));
 
                 if(e->entity_type==PSDK_ENTITY_TYPE_SHRINE||c->shrine){
                     if(b.interactShrines)kind=InteractShrine;
@@ -536,13 +599,16 @@ struct Logic {
                     }
                 }
 
-                if(kind!=InteractNone&&b.grid.clearSpellLine(b.player,p)){
-                    int score=d;
-                    if(kind==InteractShrine)score=d*5/10;
-                    else if(highValueChest)score=d*65/100;
-                    else if(kind==InteractSpecial)score=d*75/100;
-                    else if(kind==InteractChest)score=d*85/100;
-                    else score=d*120/100;
+                Cell approach{};
+                if(kind!=InteractNone&&b.grid.clearInteractLine(b.player,p,approach)){
+                    int approachD=dist(b.player,approach);
+                    int effD=low(d,approachD);
+                    int score=effD;
+                    if(kind==InteractShrine)score=effD*5/10;
+                    else if(highValueChest)score=effD*60/100;
+                    else if(kind==InteractSpecial)score=effD*75/100;
+                    else if(kind==InteractChest)score=effD*85/100;
+                    else score=effD*120/100;
 
                     if(b.nInteract<kMaxInteract||score<b.interacts[kMaxInteract-1].score){
                         float sx=0,sy=0;
@@ -550,7 +616,7 @@ struct Logic {
                                        b.safePoint(sx,sy);
                         int i=low(b.nInteract,kMaxInteract-1);
                         while(i>0&&b.interacts[i-1].score>score){b.interacts[i]=b.interacts[i-1];--i;}
-                        b.interacts[i]={e->id,d,score,kind,p,sx,sy,hasScreen,
+                        b.interacts[i]={e->id,d,approachD,score,kind,p,approach,sx,sy,hasScreen,
                                         c->chest,c->shrine,c->targetable,c->transitionable};
                         if(b.nInteract<kMaxInteract)++b.nInteract;
                     }
@@ -696,40 +762,125 @@ struct Logic {
         return true;
     }
 
+    void updateLootPriority(U64 now){
+        nearbyLootCount=0;
+        if(!lootYieldEnabled){
+            lootWaitActive=false;
+            lootWaitUntil=0;
+            nPrevLoot=nPendingLoot=0;
+            return;
+        }
+
+        unsigned visIds[kMaxLoot]={};
+        int nVis=0;
+        for(int i=0;i<nCurLoot;++i){
+            const auto& lc=curLoot[i];
+            TargetableAbi tg{};
+            if(!h->components.read_targetable(lc.targetable,&tg)||!tg.valid||!tg.is_targetable||tg.hidden_from_player)continue;
+            visIds[nVis++]=lc.id;
+        }
+        nearbyLootCount=nVis;
+
+        // Detect when a previously visible item disappears (Pick My Loot picked it up!) -> extend yield window.
+        bool pickedSomething=false;
+        for(int i=0;i<nPrevLoot;++i){
+            unsigned oldId=prevLootIds[i];
+            bool stillHere=false;
+            for(int j=0;j<nVis;++j){
+                if(visIds[j]==oldId){stillHere=true;break;}
+            }
+            if(!stillHere){
+                pickedSomething=true;
+                ++lootPickedCount;
+            }
+        }
+        if(pickedSomething&&nVis>0){
+            extendLootWindow(now);
+        }
+
+        // Detect fresh filter-visible ground items not yet marked seen -> start/extend yield window.
+        bool sawNew=false;
+        for(int i=0;i<nVis;++i){
+            unsigned id=visIds[i];
+            if(isLootSeen(id))continue;
+            bool inPending=false;
+            for(int j=0;j<nPendingLoot;++j){
+                if(pendingLootIds[j]==id){inPending=true;break;}
+            }
+            if(!inPending&&nPendingLoot<kMaxLoot){
+                pendingLootIds[nPendingLoot++]=id;
+                sawNew=true;
+            }
+        }
+        if(sawNew){
+            extendLootWindow(now);
+        }
+
+        // Clear wait immediately once the ground is empty, or mark untouched items seen on timeout
+        // so Pick My Loot being OFF or ignoring low-value items NEVER stalls Walker!
+        if(nVis==0){
+            nPendingLoot=0;
+            lootWaitUntil=0;
+        }else if(lootWaitUntil>0&&now>=lootWaitUntil){
+            for(int i=0;i<nPendingLoot;++i)markLootSeen(pendingLootIds[i]);
+            nPendingLoot=0;
+            lootWaitUntil=0;
+        }
+
+        nPrevLoot=nVis;
+        for(int i=0;i<nVis;++i)prevLootIds[i]=visIds[i];
+        lootWaitActive=(nVis>0&&lootWaitUntil>0&&now<lootWaitUntil);
+    }
+
     bool chooseInteract(U64 now){
         interactId=0;
         interactKind=InteractNone;
         interactDistSq=0;
+        hasInteractApproachScreen=false;
         if(!interactEnabled||nInteract<=0)return false;
 
         for(int i=0;i<nInteract;++i){
             const InteractCand& t=interacts[i];
             if(isInteractIgnored(t.id,now))continue;
+            int effD=low(t.d,t.approachD);
             // In Combat-Only mode, never walk toward distant props — only click if already in reach.
-            if(navMode==NavCombatOnly&&t.d>kInteractClickDist*kInteractClickDist)continue;
+            if(navMode==NavCombatOnly&&effD>kInteractClickDist*kInteractClickDist)continue;
 
             // Never walk into an active Ground Effect hazard to open a chest/pot.
             if(avoidGroundEffects&&nHazard>0){
                 bool unsafe=false;
                 for(int j=0;j<nHazard;++j){
                     float safeR=hazards[j].radius+3.f;
-                    if((float)dist(t.p,hazards[j].p)<=safeR*safeR){unsafe=true;break;}
+                    if((float)dist(t.approach,hazards[j].p)<=safeR*safeR){unsafe=true;break;}
                 }
                 if(unsafe)continue;
             }
 
-            // Component-level state verification (skip opened chests, used shrines, untargetable props).
+            // Component-level state verification (skip opened chests, used shrines, hidden props).
+            bool chestConfirmed=false,chestLabelVis=false,shrineConfirmed=false;
             if(t.chest&&h->components.read_chest){
                 ChestAbi ch{};
-                if(h->components.read_chest(t.chest,&ch)&&ch.valid&&ch.is_opened)continue;
+                if(h->components.read_chest(t.chest,&ch)&&ch.valid){
+                    if(ch.is_opened)continue;
+                    chestConfirmed=true;
+                    chestLabelVis=(ch.is_label_visible!=0);
+                }
             }
             if(t.shrine&&h->components.read_shrine){
                 ShrineAbi sh{};
-                if(h->components.read_shrine(t.shrine,&sh)&&sh.valid&&sh.is_used)continue;
+                if(h->components.read_shrine(t.shrine,&sh)&&sh.valid){
+                    if(sh.is_used)continue;
+                    shrineConfirmed=true;
+                }
             }
             if(t.targetable&&h->components.read_targetable){
                 TargetableAbi tg{};
-                if(!h->components.read_targetable(t.targetable,&tg)||!tg.valid||!tg.is_targetable||tg.hidden_from_player)continue;
+                if(h->components.read_targetable(t.targetable,&tg)&&tg.valid){
+                    if(tg.hidden_from_player)continue;
+                    if(!tg.is_targetable&&!(chestConfirmed&&chestLabelVis))continue;
+                }else if(!chestConfirmed&&!shrineConfirmed){
+                    continue;
+                }
             }
             if(t.kind==InteractSpecial&&!t.chest&&!t.shrine&&t.transitionable&&h->components.read_transitionable){
                 TransitionableAbi tr{};
@@ -742,8 +893,10 @@ struct Logic {
             aimX=sx;aimY=sy;aimId=t.id;
             interactId=t.id;
             interactKind=t.kind;
-            interactDistSq=t.d;
+            interactDistSq=effD;
             interactCell=t.p;
+            interactApproach=t.approach;
+            hasInteractApproachScreen=projectCell(t.approach,interactApproachX,interactApproachY);
             return true;
         }
         return false;
@@ -1074,37 +1227,66 @@ struct Logic {
         }
     }
 
-    void selectNavigationGoal(){
+    void selectBossGoal(){
         if(hasLiveBoss&&dist(player,liveBossPos)>14*14){
             setGoal(liveBossPos,GoalLiveBoss);
             return;
         }
-        if(navMode==NavAuto||navMode==NavBossOnly){
-            if(hasCheckpoint&&dist(player,checkpointPos)>14*14){
-                setGoal(checkpointPos,GoalCheckpoint);
-                return;
-            }
-            int bestIdx=-1,bestD=0x3fffffff;
-            for(int i=0;i<candCount;++i){
-                if(cands[i].visited)continue;
-                int d=dist(player,cands[i].p);
-                int score=cands[i].kind==GoalAreaRoom?d*9/10:d;
-                if(score<bestD){bestD=score;bestIdx=i;}
-            }
-            if(bestIdx>=0){
-                setGoal(cands[bestIdx].p,cands[bestIdx].kind);
-                return;
-            }
+        if(hasCheckpoint&&dist(player,checkpointPos)>14*14){
+            setGoal(checkpointPos,GoalCheckpoint);
+            return;
         }
+        int bestIdx=-1,bestD=0x3fffffff;
+        for(int i=0;i<candCount;++i){
+            if(cands[i].visited)continue;
+            int d=dist(player,cands[i].p);
+            int score=cands[i].kind==GoalAreaRoom?d*9/10:d;
+            if(score<bestD){bestD=score;bestIdx=i;}
+        }
+        if(bestIdx>=0){
+            setGoal(cands[bestIdx].p,cands[bestIdx].kind);
+            return;
+        }
+        hasGoal=false;goalKind=GoalNone;
+    }
+
+    void selectNavigationGoal(){
         if(navMode==NavBossOnly){
-            hasGoal=false;goalKind=GoalNone;
+            selectBossGoal();
+            return;
+        }
+
+        if(navMode==NavAuto){
+            // Auto (Explore -> Monsters -> Boss):
+            // 1. Explore unexplored walkable map chunks first.
+            if(hasGoal&&goalKind==GoalFrontier&&!grid.chunkVisited(goal)&&dist(player,goal)>20*20&&route&&route->state>=0){
+                return;
+            }
+            Cell frontier{};
+            if(grid.findFrontier(player,frontier)){
+                setGoal(frontier,GoalFrontier);
+                return;
+            }
+            // 2. Clear any remaining loaded monsters.
+            if(hasNearestMonster){
+                setGoal(nearestMonsterPos,GoalMonster);
+                return;
+            }
+            // 3. Finish with the Boss / Boss room.
+            selectBossGoal();
+            return;
+        }
+
+        // NavClearExplore: Monsters -> Explore
+        if(hasLiveBoss&&dist(player,liveBossPos)>14*14){
+            setGoal(liveBossPos,GoalLiveBoss);
             return;
         }
         if(hasNearestMonster){
             setGoal(nearestMonsterPos,GoalMonster);
             return;
         }
-        if(hasGoal&&goalKind==GoalFrontier&&dist(player,goal)>20*20&&route&&route->state>=0){
+        if(hasGoal&&goalKind==GoalFrontier&&!grid.chunkVisited(goal)&&dist(player,goal)>20*20&&route&&route->state>=0){
             return;
         }
         Cell frontier{};
@@ -1206,14 +1388,16 @@ struct Logic {
         grid.markVisited(player,44);
         scanDestinations(now);
 
-        // Single-pass entity scan for combat targets, ground effects, interactables, checkpoints, and nearest monster.
+        // Single-pass entity scan for ground loot, interactables, combat targets, ground effects, and checkpoints.
         scanNow=now;
+        nCurLoot=0;
         nHit=0;
         nHazard=0;
         nInteract=0;
         interactId=0;
         interactKind=InteractNone;
         interactDistSq=0;
+        hasInteractApproachScreen=false;
         hasLiveBoss=false;
         hasNearestMonster=false;
         nearestMonsterDist=0x3fffffff;
@@ -1221,27 +1405,24 @@ struct Logic {
 
         bool hasEnemy=chooseEnemy(now);
         evaluateKiteAndDodge(hasEnemy);
+        updateLootPriority(now);
 
-        if(hasEnemy){
-            intent=1;
-            const char* tierName=(aimTier==0)?"Unique":(aimTier==1)?"Rare":(aimTier==2)?"Magic":"Normal";
-            if(inHazard)status="Kiting out of ground effect";
-            else if(needKite)status=(aimTier==0)?"Kiting Unique / Boss":(aimTier==1)?"Kiting Rare":"Kiting & casting";
-            else if(combatStrafe)status=(aimTier==0)?"Strafing Unique / Boss":(aimTier==1)?"Strafing Rare":"Strafing & casting";
-            else status=(aimTier==0)?"Focusing Unique / Boss":(aimTier==1)?"Focusing Rare":(aimTier==2)?"Focusing Magic":"Engaging target";
-            (void)tierName;
-            return;
-        }
-
-        // Standing inside a ground effect with no enemy in range: immediately evade out!
-        if(inHazard&&hasKiteAim&&navMode!=NavCombatOnly){
+        // Safety guard: immediately step out of lethal Ground Effects before looting/interacting.
+        if(inHazard&&hasKiteAim&&!hasEnemy&&navMode!=NavCombatOnly){
             aimX=kiteAimX;aimY=kiteAimY;
             intent=2;
             status="Evading ground effect";
             return;
         }
 
-        // Nearby unopened Chests, Shrines, Effigies, Supplies, Pots, etc.
+        // Priority 1: Looting (yields highest priority to Pick My Loot / external auto-looter).
+        if(lootYieldEnabled&&(lootWaitActive||hostAutoActive)){
+            intent=4;
+            status="Waiting for Pick My Loot";
+            return;
+        }
+
+        // Priority 2: World Interactions (Chests, Rare Supplies, Shrines, Effigies, Pots, etc.).
         if(interactEnabled&&chooseInteract(now)){
             intent=3;
             switch(interactKind){
@@ -1251,6 +1432,16 @@ struct Logic {
                 case InteractSpecial: status="Activating Effigy / Special"; break;
                 default:              status="Interacting"; break;
             }
+            return;
+        }
+
+        // Priority 3a: Walker Combat (Unique -> Rare -> Magic -> Normal, simultaneous Entangle move+cast).
+        if(hasEnemy){
+            intent=1;
+            if(inHazard)status="Kiting out of ground effect";
+            else if(needKite)status=(aimTier==0)?"Kiting Unique / Boss":(aimTier==1)?"Kiting Rare":"Kiting & casting";
+            else if(combatStrafe)status=(aimTier==0)?"Strafing Unique / Boss":(aimTier==1)?"Strafing Rare":"Strafing & casting";
+            else status=(aimTier==0)?"Focusing Unique / Boss":(aimTier==1)?"Focusing Rare":(aimTier==2)?"Focusing Magic":"Engaging target";
             return;
         }
 

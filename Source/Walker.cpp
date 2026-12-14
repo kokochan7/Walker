@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.3.0";
+static constexpr char version[]="2.4.0";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -459,6 +459,9 @@ struct Walker final : PluginV6 {
         b.dodgeDamagePct=cfg.dodgeDamagePct;
         b.dodgeOnHazard=cfg.dodgeOnHazard;
         b.dodgeOnThreat=cfg.dodgeOnThreat;
+        b.lootYieldEnabled=cfg.lootYieldEnabled;
+        b.lootRange=cfg.lootRange;
+        b.lootWaitMs=cfg.lootWaitMs;
         b.interactEnabled=cfg.interactEnabled;
         b.interactRange=cfg.interactRange;
         b.interactShrines=cfg.interactShrines;
@@ -529,7 +532,7 @@ struct Walker final : PluginV6 {
         detachedFlag=0;stallCount=dodgeCount=interactCount=0;
         subscribeEvents();
         reload();
-        b.logInfo("Walker 2.3.0 enabled");
+        b.logInfo("Walker 2.4.0 enabled");
     }
 
     void OnDisable()override{
@@ -737,9 +740,22 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Auto-Interact Card (Chests, Shrines, Supplies, Pots, Effigies) ---
+        // --- Priority 1: Looting (Pick My Loot) Card ---
+        beginCard("##walkerLoot");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 1: Looting (Pick My Loot)");
+        ImGui::Separator();
+        changed|=ImGui::Checkbox("Yield highest priority to Pick My Loot / auto-looting###lootYield",&cfg.lootYieldEnabled);
+        if(cfg.lootYieldEnabled){
+            changed|=ImGui::SliderInt("Loot detection range###lootRange",&cfg.lootRange,15,60,"%d cells");
+            changed|=ImGui::SliderInt("Loot pickup wait window###lootWait",&cfg.lootWaitMs,200,2500,"%d ms");
+            ImGui::TextDisabled("Auto-extends on each pickup; ignores untouched items once window expires.");
+        }
+        endCard();
+        ImGui::Spacing();
+
+        // --- Priority 2: Auto-Interact Card (Chests, Rare Supplies, Shrines, Pots, Effigies) ---
         beginCard("##walkerInteract");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Auto-Interact (Chests, Shrines, Pots, Effigies)");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 2: Auto-Interact (Chests, Supplies, Shrines, Pots, Effigies)");
         ImGui::Separator();
         changed|=ImGui::Checkbox("Auto-interact with nearby objects when in range###interactOn",&cfg.interactEnabled);
         if(cfg.interactEnabled){
@@ -767,9 +783,9 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Navigation & Pathfinding Card ---
+        // --- Priority 3: Navigation & Pathfinding Card ---
         beginCard("##walkerNav");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Navigation & Pathfinding");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 3: Navigation & Pathfinding");
         ImGui::Separator();
         int actMode=cfg.toggleMode?0:1;
         if(ImGui::Combo("Run activation###actMode",&actMode,"Toggle to run (press once)\0Hold to run\0")){
@@ -783,7 +799,7 @@ struct Walker final : PluginV6 {
             input.releaseAll();
             changed=true;
         }
-        const char* modes="Auto (Boss -> Monsters -> Explore)\0Boss Rush Only\0Clear Monsters & Explore\0Combat Assist Only\0";
+        const char* modes="Auto (Explore -> Monsters -> Boss)\0Boss Rush Only\0Clear Monsters & Explore\0Combat Assist Only\0";
         changed|=ImGui::Combo("Navigation mode###navMode",&cfg.navMode,modes);
         if(cfg.inputMode==MoveClickToMove){
             changed|=ImGui::Checkbox("Smooth continuous move-key hold###holdMove",&cfg.holdToMove);
@@ -805,7 +821,7 @@ struct Walker final : PluginV6 {
         ImGui::Separator();
         changed|=ImGui::Checkbox("Target crosshair & hazard rings###preview",&cfg.preview);
         ImGui::SameLine();
-        changed|=ImGui::Checkbox("Show cell range rings (Combat / Kite / Interact)###showRanges",&cfg.showRanges);
+        changed|=ImGui::Checkbox("Show cell range rings (Combat / Kite / Interact / Loot)###showRanges",&cfg.showRanges);
         changed|=ImGui::Checkbox("Route on map###mapRoute",&cfg.mapRoute);
         ImGui::SameLine();
         changed|=ImGui::Checkbox("Compact status HUD###showHud",&cfg.showHud);
@@ -822,11 +838,13 @@ struct Walker final : PluginV6 {
                 cfg.inputMode==MoveWasd?"WASD":"Click-to-Move",
                 input.heldWasdMask?InputDriver::wasdLabel(input.heldWasdMask):"-",
                 castCh,input.sentCount,dodgeCount,interactCount,stallCount);
-            ImGui::Text("Combat: focus=%s  lead=%s  hazards=%d (inHazard=%s)  kite=%s  threat=%s  burst=%d%%  nearbyInt=%d",
-                b.intent==1?tierTxt:"-",b.aimLeadApplied?"ON":"off",
+            ImGui::Text("Priority: loot=%d (picked=%u, yield=%s)  nearbyInt=%d  focus=%s  lead=%s",
+                b.nearbyLootCount,b.lootPickedCount,b.lootWaitActive?"YES":"no",
+                b.nInteract,b.intent==1?tierTxt:"-",b.aimLeadApplied?"ON":"off");
+            ImGui::Text("Evasion: hazards=%d (inHazard=%s)  kite=%s  threat=%s  burst=%d%%",
                 b.nHazard,b.inHazard?"YES":"no",
                 b.needKite?"RETREAT":(b.combatStrafe?"STRAFE":"no"),
-                b.incomingThreat?"YES":"no",b.damageBurstPct,b.nInteract);
+                b.incomingThreat?"YES":"no",b.damageBurstPct);
             ImGui::Text("SDK v6 Services: Rooms=%s  GroundEffect=%s  ActorAction=%s  Pathfinding=%s  HeightGrid=%s",
                 b.sdkHasRooms?"ON":"off",b.sdkHasGroundEffect?"ON":"off",
                 b.sdkHasActorAction?"ON":"off",b.sdkHasPathfinding?"ON":"off",
@@ -996,6 +1014,11 @@ struct Walker final : PluginV6 {
             return;
         }
         if(userInputBusy(bind,cfg.dodgeEnabled?cfg.dodgeKey:0,cfg.interactEnabled?cfg.interactKey:0,input.pulsedMouseBtn)){
+            // If Pick My Loot (or the player) Left-Clicks while visible ground loot is nearby,
+            // extend the Loot Yield window so Walker does not steal the mouse on the next frame!
+            if(cfg.lootYieldEnabled&&b.nearbyLootCount>0&&input.pulsedMouseBtn==0&&keyDown(0x01)){
+                b.extendLootWindow(now);
+            }
             pauseTick("User input / modifier held");
             return;
         }
@@ -1013,7 +1036,7 @@ struct Walker final : PluginV6 {
         float ox=b.hasPlayerScreen?b.playerScreenX:b.snap.screen_width*0.5f;
         float oy=b.hasPlayerScreen?b.playerScreenY:b.snap.screen_height*0.47f;
 
-        // --- Priority 0: Reactive Dodge Roll to avoid incoming damage / Ground Effects ---
+        // --- Safety Guard: Reactive Dodge Roll to avoid incoming damage / Ground Effects ---
         if(cfg.dodgeEnabled&&b.shouldDodge&&now>=nextDodgeAt){
             float escX=b.hasKiteAim?b.kiteAimX:(2.f*ox-b.aimX);
             float escY=b.hasKiteAim?b.kiteAimY:(2.f*oy-b.aimY);
@@ -1026,24 +1049,75 @@ struct Walker final : PluginV6 {
             }
         }
 
-        // --- Priority 1: Combat + Simultaneous Move & Cast (Entangle-optimized) ---
-        if(b.intent==1){
+        // --- Priority 1: Looting (Pick My Loot) — hands off mouse & keyboard completely! ---
+        if(b.intent==4){
+            input.releaseCast();
+            input.releaseMove();
             progressAt=0;
             interactApproachId=0;interactApproachAt=0;
+            return;
+        }
+
+        // --- Priority 2: World Interactables (Chests, Rare Supplies, Shrines, Effigies, Pots) ---
+        if(b.intent==3){
+            input.releaseCast();
+            progressAt=0;
+            const int clickDistSq=Logic::kInteractClickDist*Logic::kInteractClickDist;
+            if(b.interactDistSq<=clickDistSq){
+                interactApproachId=0;
+                interactApproachAt=0;
+                if(now>=nextInteractAt&&!input.pulsedKey&&!input.pulsedMouseBtn){
+                    if(input.interactAt(b.snap,b.aimX,b.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
+                        b.recordInteractAttempt(b.interactId,now);
+                        nextInteractAt=now+350;
+                        ++interactCount;
+                    }
+                }else{
+                    input.releaseMove();
+                }
+                return;
+            }
+
+            // Step closer toward the walkable edge beside the prop (with 2.0s anti-stuck timeout).
+            if(interactApproachId!=b.interactId){
+                interactApproachId=b.interactId;
+                interactApproachAt=now;
+            }else if(now-interactApproachAt>=2000){
+                input.releaseMove();
+                b.ignoreInteract(b.interactId,now,60000);
+                interactApproachId=0;
+                interactApproachAt=0;
+                return;
+            }
+
+            float moveX=b.hasInteractApproachScreen?b.interactApproachX:b.aimX;
+            float moveY=b.hasInteractApproachScreen?b.interactApproachY:b.aimY;
+            if(cfg.inputMode==MoveWasd){
+                input.walkWasd(ox,oy,moveX,moveY,now);
+                return;
+            }
+            int moveKey='A'+cfg.move;
+            if(!cfg.holdToMove&&now<nextMoveAt)return;
+            if(input.walkTo(b.snap,moveX,moveY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+                if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
+            }
+            return;
+        }
+        interactApproachId=0;
+        interactApproachAt=0;
+
+        // --- Priority 3a: Walker Combat (Simultaneous Move & Cast, Entangle-optimized) ---
+        if(b.intent==1){
+            progressAt=0;
             bool shouldEvadeOrKite=(b.inHazard||b.needKite||b.combatStrafe)&&b.hasKiteAim;
 
             if(cfg.inputMode==MoveWasd){
-                // WASD mode: continuously steer W/A/S/D away/orbiting enemies & ground effects
-                // WITHOUT ever pausing movement while casting!
                 if(shouldEvadeOrKite){
                     input.walkWasd(ox,oy,b.kiteAimX,b.kiteAimY,now,true,b.inHazard);
                 }else{
                     input.releaseWasd();
                 }
 
-                // Continuous Move+Cast (default ON in WASD, optimized for Entangle):
-                // holds Primary skill key down continuously while tracking cursor onto priority target
-                // and weaving Secondary skill (e.g. Thunderstorm / Thrashing Vines) without dropping WASD!
                 if(cfg.continuousCast){
                     if(input.pulsedKey)return;
                     bool sEnabled=cfg.secondary>0;
@@ -1064,7 +1138,6 @@ struct Walker final : PluginV6 {
                     return;
                 }
 
-                // Tap-cast mode (if user disables Continuous cast)
                 input.releaseCast();
                 if(now<nextCastAt)return;
                 if(cfg.waitForCast&&b.playerUsingAbility&&now<nextCastAt+250)return;
@@ -1101,52 +1174,7 @@ struct Walker final : PluginV6 {
         // Left combat: release continuously held cast key immediately!
         input.releaseCast();
 
-        // --- Priority 1.5: World Interactables (Chests, Shrines, Effigies, Supplies, Pots) ---
-        if(b.intent==3){
-            progressAt=0;
-            const int clickDistSq=Logic::kInteractClickDist*Logic::kInteractClickDist;
-            if(b.interactDistSq<=clickDistSq){
-                interactApproachId=0;
-                interactApproachAt=0;
-                if(now>=nextInteractAt&&!input.pulsedKey&&!input.pulsedMouseBtn){
-                    if(input.interactAt(b.snap,b.aimX,b.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
-                        b.recordInteractAttempt(b.interactId,now);
-                        nextInteractAt=now+350;
-                        ++interactCount;
-                    }
-                }else{
-                    input.releaseMove();
-                }
-                return;
-            }
-
-            // Step closer to the interactable (with 2.0s anti-stuck timeout so Walker never loops).
-            if(interactApproachId!=b.interactId){
-                interactApproachId=b.interactId;
-                interactApproachAt=now;
-            }else if(now-interactApproachAt>=2000){
-                input.releaseMove();
-                b.ignoreInteract(b.interactId,now,60000);
-                interactApproachId=0;
-                interactApproachAt=0;
-                return;
-            }
-
-            if(cfg.inputMode==MoveWasd){
-                input.walkWasd(ox,oy,b.aimX,b.aimY,now);
-                return;
-            }
-            int moveKey='A'+cfg.move;
-            if(!cfg.holdToMove&&now<nextMoveAt)return;
-            if(input.walkTo(b.snap,b.aimX,b.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
-                if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
-            }
-            return;
-        }
-        interactApproachId=0;
-        interactApproachAt=0;
-
-        // --- Priority 2: Navigation & Ground Effect Evasion ---
+        // --- Priority 3b: Walker Navigation & Ground Effect Evasion ---
         if(b.intent==2){
             U64 stallLimit=(cfg.inputMode==MoveWasd)?1400:1800;
             if(!progressAt||dist(anchor,b.player)>7*7){
@@ -1223,7 +1251,7 @@ EXPORT const PluginInfoAbi* PluginSDK_GetInfo(){
         "Walker",
         version,
         "kokochan7",
-        "SDK v6 WASD move+cast assistant (Entangle-optimized): rarity focus, range rings, Dodge Roll & auto-interact."
+        "SDK v6 WASD move+cast assistant: Pick My Loot priority, Supplies/Chests/Shrines, Entangle kiting & range rings."
     };
     return &info;
 }

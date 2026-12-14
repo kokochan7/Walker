@@ -131,6 +131,9 @@ static void drawRangeRings(const Logic& b){
     if(b.interactEnabled){
         drawRing(b.interactRange,IM_COL32(255,220,95,160),IM_COL32(255,230,125,245),"Interact",0.78f);
     }
+    if(b.lootYieldEnabled){
+        drawRing(b.lootRange,IM_COL32(115,245,190,125),IM_COL32(135,250,205,235),"Loot",2.35f);
+    }
 }
 
 // Draw detected Ground Effect hazard rings, kiting vector, and target crosshair.
@@ -162,7 +165,7 @@ static void drawWorldMarker(ImGuiContext* g,const Logic& b){
         dl->AddCircleFilled({b.kiteAimX,b.kiteAimY},4.f,kCol,12);
     }
 
-    if(!b.intent)return;
+    if(!b.intent||b.intent==4)return;
     ImU32 combatCol=(b.aimTier==0)?IM_COL32(255,130,55,255):
                     (b.aimTier==1)?IM_COL32(255,235,95,255):
                     (b.aimTier==2)?IM_COL32(130,175,255,255):IM_COL32(240,215,185,255);
@@ -221,14 +224,16 @@ static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool ar
     if(visible){
         ImVec4 pillCol=!armed?ImVec4(0.95f,0.35f,0.35f,1.f):
                         recentlyDodged?ImVec4(0.98f,0.85f,0.30f,1.f):
+                        (running&&b.intent==4)?ImVec4(0.32f,0.96f,0.88f,1.f):
                         (running&&b.intent==3)?ImVec4(1.0f,0.84f,0.35f,1.f):
                         running?ImVec4(0.32f,0.94f,0.55f,1.f):
                         holdReason?ImVec4(0.95f,0.72f,0.25f,1.f):
                         ImVec4(0.38f,0.86f,0.95f,1.f);
         const char* stateText=!armed?"DISARMED":
                                recentlyDodged?"DODGE ROLL":
-                               running?(b.intent==1?(b.needKite||b.inHazard||b.combatStrafe?"KITING":"COMBAT"):
+                               running?(b.intent==4?"LOOTING":
                                         b.intent==3?"INTERACTING":
+                                        b.intent==1?(b.needKite||b.inHazard||b.combatStrafe?"KITING":"COMBAT"):
                                         b.intent==2?(b.inHazard?"EVADING":"WALKING"):"ACTIVE"):
                                holdReason?"PAUSED":"STANDBY";
         if(running&&moveTag&&moveTag[0]){

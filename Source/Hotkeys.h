@@ -166,9 +166,14 @@ struct WalkerConfig {
     bool dodgeOnHazard=true;        // dodge roll out of damaging ground effects
     bool dodgeOnThreat=true;        // dodge roll when boss/enemy telegraphs attack or crowds player
 
+    // Looting priority (yields highest priority to Pick My Loot / external auto-looters)
+    bool lootYieldEnabled=true;     // pause Walker so Pick My Loot grabs filter-visible drops first
+    int lootRange=40;               // ground item detection radius in grid cells
+    int lootWaitMs=650;             // wait window per loot drop / pickup event (ms)
+
     // Auto-interact with nearby Chests, Shrines, Effigies, Supplies, Pots, etc.
     bool interactEnabled=true;      // master switch for nearby world interactables
-    int interactRange=30;           // detection/approach range in grid cells
+    int interactRange=35;           // detection/approach range in grid cells
     int interactKey=0;              // 0=Left Click (default), or VK code for Interact keybind
     bool interactShrines=true;      // click unused Shrines
     bool interactChests=true;       // click unopened Chests, Strongboxes, Caches, Supplies
@@ -200,6 +205,8 @@ struct WalkerConfig {
         if(!Hotkeys::supported(dodgeKey))dodgeKey=0x20;
         dodgeCooldownMs=high(500,low(5000,dodgeCooldownMs));
         dodgeDamagePct=high(3,low(50,dodgeDamagePct));
+        lootRange=high(15,low(60,lootRange));
+        lootWaitMs=high(200,low(2500,lootWaitMs));
         interactRange=high(10,low(60,interactRange));
         if(interactKey!=0&&!Hotkeys::supported(interactKey))interactKey=0;
     }
@@ -234,6 +241,9 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"DodgeDamagePct",dodgeDamagePct);
         ok&=Hotkeys::writeInt(file,L"DodgeOnHazard",dodgeOnHazard?1:0);
         ok&=Hotkeys::writeInt(file,L"DodgeOnThreat",dodgeOnThreat?1:0);
+        ok&=Hotkeys::writeInt(file,L"LootYieldEnabled",lootYieldEnabled?1:0);
+        ok&=Hotkeys::writeInt(file,L"LootRange",lootRange);
+        ok&=Hotkeys::writeInt(file,L"LootWaitMs",lootWaitMs);
         ok&=Hotkeys::writeInt(file,L"InteractEnabled",interactEnabled?1:0);
         ok&=Hotkeys::writeInt(file,L"InteractRange",interactRange);
         ok&=Hotkeys::writeInt(file,L"InteractKey",interactKey);
@@ -281,6 +291,9 @@ struct WalkerConfig {
         dodgeDamagePct    =(int)GetPrivateProfileIntW(L"Walker",L"DodgeDamagePct",dodgeDamagePct,file);
         dodgeOnHazard     =GetPrivateProfileIntW(L"Walker",L"DodgeOnHazard",dodgeOnHazard?1:0,file)!=0;
         dodgeOnThreat     =GetPrivateProfileIntW(L"Walker",L"DodgeOnThreat",dodgeOnThreat?1:0,file)!=0;
+        lootYieldEnabled  =GetPrivateProfileIntW(L"Walker",L"LootYieldEnabled",lootYieldEnabled?1:0,file)!=0;
+        lootRange         =(int)GetPrivateProfileIntW(L"Walker",L"LootRange",lootRange,file);
+        lootWaitMs        =(int)GetPrivateProfileIntW(L"Walker",L"LootWaitMs",lootWaitMs,file);
         interactEnabled   =GetPrivateProfileIntW(L"Walker",L"InteractEnabled",interactEnabled?1:0,file)!=0;
         interactRange     =(int)GetPrivateProfileIntW(L"Walker",L"InteractRange",interactRange,file);
         interactKey       =(int)GetPrivateProfileIntW(L"Walker",L"InteractKey",interactKey,file);
