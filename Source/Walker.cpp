@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.6.0";
+static constexpr char version[]="2.7.0";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -565,7 +565,7 @@ struct Walker final : PluginV6 {
         detachedFlag=0;stallCount=dodgeCount=interactCount=0;
         subscribeEvents();
         reload();
-        b.logInfo("Walker 2.6.0 enabled");
+        b.logInfo("Walker 2.7.0 enabled");
     }
 
     void OnDisable()override{
@@ -915,6 +915,17 @@ struct Walker final : PluginV6 {
                     ImGui::Text("  Slot %d: %s  [%s]",i,
                         b.barSlots[i].name[0]?b.barSlots[i].name:"(unnamed)",
                         b.isSkillSlotReady(i)?"ready":"cooldown/unusable");
+                }
+            }
+            if(b.nProbes>0){
+                ImGui::Separator();
+                ImGui::TextDisabled("Nearby Targetable / Icon Objects (<=55c):");
+                for(int i=0;i<b.nProbes;++i){
+                    const auto& pr=b.probes[i];
+                    ImGui::Text("  %dc t=%d st=%d r=%d [%s%s%s] %s",
+                        pr.distCells,pr.type,pr.state,pr.rarity,
+                        pr.hasChest?"C":"",pr.hasIcon?"I":"",pr.hasTgt?"T":"",
+                        pr.pathTail[0]?pr.pathTail:"(no path)");
                 }
             }
             endCard();

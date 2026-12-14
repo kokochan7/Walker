@@ -208,6 +208,15 @@ struct Logic {
     static constexpr int kMaxInteract=12;
     static constexpr int kMaxInteractRec=32;
     static constexpr int kInteractClickDist=22; // cells from prop/walkable edge within which clicking works
+    struct NearbyProbe {
+        unsigned id;
+        int type,state,rarity,distCells;
+        bool hasChest,hasIcon,hasTgt;
+        char pathTail[44];
+    };
+    static constexpr int kMaxProbes=5;
+    NearbyProbe probes[kMaxProbes]={};
+    int nProbes=0;
     InteractCand interacts[kMaxInteract]={};
     int nInteract=0;
     InteractRecord interactRecs[kMaxInteractRec]={};
@@ -454,7 +463,30 @@ struct Logic {
         if(!path||!path[0])return false;
         return glob("*portal*",path)||glob("*waypoint*",path)||
                glob("*checkpoint*",path)||glob("*areatransition*",path)||
-               glob("*stash*",path)||glob("*mapdevice*",path)||glob("*well*",path);
+               glob("*stash*",path)||glob("*mapdevice*",path)||glob("*well*",path)||
+               glob("*craftingbench*",path)||glob("*salvage*",path)||glob("*reforging*",path);
+    }
+
+    static bool isExcludedMinimapFallbackPath(const char* path){
+        if(!path||!path[0])return false;
+        return glob("*ritual*",path)||glob("*essence*",path)||glob("*expedition*",path)||
+               glob("*mirror*",path)||glob("*delirium*",path)||glob("*sanctum*",path)||
+               glob("*ultimatum*",path)||glob("*trial*",path)||glob("*harvest*",path)||
+               glob("*blight*",path)||glob("*legion*",path)||glob("*breach*",path)||
+               glob("*abyss*",path)||glob("*door*",path)||glob("*gate*",path)||
+               glob("*lever*",path)||glob("*switch*",path)||glob("*vendor*",path)||
+               glob("*npc*",path)||glob("*boss*",path)||glob("*transition*",path)||
+               glob("*entrance*",path)||glob("*exit*",path);
+    }
+
+    static bool isLeagueSupplyPath(const char* path){
+        if(!path||!path[0])return false;
+        return glob("*suppl*",path)||glob("*conqueror*",path)||glob("*varric*",path)||
+               glob("*stockpile*",path)||glob("*cargo*",path)||glob("*provision*",path)||
+               glob("*ration*",path)||glob("*munition*",path)||glob("*military*",path)||
+               glob("*battalion*",path)||glob("*warchest*",path)||glob("*war_chest*",path)||
+               glob("*caravan*",path)||glob("*supplywagon*",path)||glob("*supplycart*",path)||
+               glob("*strongbox*",path)||glob("*cache*",path);
     }
 
     static bool isPotPath(const char* path){
@@ -468,6 +500,7 @@ struct Logic {
 
     static bool isSpecialInteractPath(const char* path){
         if(!path||!path[0])return false;
+        if(glob("*ritual*",path))return false;
         return glob("*effigy*",path)||glob("*reliquary*",path)||
                glob("*altar*",path)||glob("*wisp*",path);
     }
@@ -561,30 +594,48 @@ struct Logic {
             bool isChestOrShrine=(e->entity_type==PSDK_ENTITY_TYPE_SHRINE||
                                   e->entity_type==PSDK_ENTITY_TYPE_CHEST||
                                   (c&&(c->chest||c->shrine)));
+            bool hasIcon=(c&&c->minimap_icon!=0);
+            bool blockedType=(e->entity_type==PSDK_ENTITY_TYPE_NPC||
+                              e->entity_type==PSDK_ENTITY_TYPE_AREA_TRANSITION||
+                              e->entity_type==PSDK_ENTITY_TYPE_EXPEDITION_MARKER||
+                              e->entity_type==PSDK_ENTITY_TYPE_EXPEDITION_REMNANT||
+                              e->entity_type==PSDK_ENTITY_TYPE_DELIRIUM_SPAWNER||
+                              (c&&(c->npc||c->area_transition||c->triggerable_blockage)));
             bool isInteractType=(isChestOrShrine||
                                  e->entity_type==PSDK_ENTITY_TYPE_AZMERI_WISP||
-                                 e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT);
-            bool blockedType=(e->entity_type==PSDK_ENTITY_TYPE_NPC||
-                              e->entity_type==PSDK_ENTITY_TYPE_AREA_TRANSITION);
-            // Note: static Chests/Supplies/Shrines may report is_sleeping!=0; never drop them on is_sleeping!
-            bool allowSleep=isChestOrShrine||!e->is_sleeping;
+                                 e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT||
+                                 e->entity_type==PSDK_ENTITY_TYPE_UNIDENTIFIED||
+                                 e->entity_type==PSDK_ENTITY_TYPE_RENDERABLE);
+            // Never drop Chests/Shrines/MinimapIcon league props (e.g. Conquerors Supplies) on is_sleeping or USELESS!
+            bool allowSleep=isChestOrShrine||hasIcon||!e->is_sleeping;
+            bool allowState=(e->entity_state!=PSDK_ENTITY_STATE_USELESS)||isChestOrShrine||hasIcon;
             bool isHighValueCand=isInteractType&&
                 ((e->entity_type==PSDK_ENTITY_TYPE_SHRINE||(c&&c->shrine))||
                  (e->entity_subtype>=PSDK_ENTITY_SUBTYPE_CHEST_MAGIC&&
                   e->entity_subtype<=PSDK_ENTITY_SUBTYPE_OMEN_CHEST)||
-                 e->rarity>=1);
+                 e->rarity>=1||hasIcon);
             bool inRange=(d<=b.interactRange*b.interactRange);
             bool allowScreenRare=(!inRange&&b.interactScreenRare&&isHighValueCand&&d<=150*150);
-            bool wantInteract=b.interactEnabled&&!blockedType&&isInteractType&&allowSleep&&
+            bool wantInteract=b.interactEnabled&&!blockedType&&isInteractType&&allowSleep&&allowState&&
                               c&&(c->targetable||c->chest||c->shrine)&&
-                              e->id&&e->entity_state!=PSDK_ENTITY_STATE_USELESS&&
-                              (inRange||allowScreenRare)&&
+                              e->id&&(inRange||allowScreenRare)&&
                               !b.isInteractIgnored(e->id,b.scanNow);
 
             char buf[512]={};
             bool hasPath=false;
-            if(e->path_addr&&(!b.hasCheckpoint||wantHazard||wantInteract)){
+            if(e->path_addr&&(!b.hasCheckpoint||wantHazard||wantInteract||(d<=55*55&&c&&(c->targetable||c->minimap_icon||c->chest)))){
                 hasPath=b.readStr(e->path_addr,buf,512);
+            }
+
+            // Record up to 5 closest targetable/icon non-monster objects for Diagnostics visibility.
+            if(d<=55*55&&c&&(c->targetable||c->minimap_icon||c->chest)&&!blockedType&&b.nProbes<kMaxProbes){
+                int dc=(int)sqrtf((float)high(0,d));
+                const char* tail=buf;
+                size_t blen=strlen(buf);
+                if(blen>42)tail=buf+(blen-42);
+                auto& pr=b.probes[b.nProbes++];
+                pr={e->id,e->entity_type,e->entity_state,e->rarity,dc,c->chest!=0,hasIcon,c->targetable!=0,{}};
+                copyText(pr.pathTail,sizeof(pr.pathTail),tail);
             }
 
             if(hasPath){
@@ -610,14 +661,17 @@ struct Logic {
                 }
             }
 
-            // 3. Nearby & on-screen world interactables: Shrines, Rare Supplies, Chests, Strongboxes, Pots, Effigies, Wisps.
+            // 3. Nearby & on-screen world interactables: Shrines, Conquerors Supplies, Chests, Strongboxes, Pots, Effigies, Wisps.
             if(wantInteract){
                 if(hasPath&&isExcludedInteractPath(buf))return 1;
                 int kind=InteractNone;
+                bool supplyPath=(hasPath&&isLeagueSupplyPath(buf));
+                bool iconSupply=(hasIcon&&c->targetable&&(!hasPath||!isExcludedMinimapFallbackPath(buf)));
                 bool highValueChest=(e->entity_subtype>=PSDK_ENTITY_SUBTYPE_CHEST_MAGIC&&
                                      e->entity_subtype<=PSDK_ENTITY_SUBTYPE_OMEN_CHEST)||
+                                    supplyPath||iconSupply||
                                     (e->rarity>=1&&(e->entity_type==PSDK_ENTITY_TYPE_CHEST||c->chest||
-                                                    (hasPath&&(glob("*supplies*",buf)||glob("*supply*",buf)||glob("*chest*",buf)||glob("*strongbox*",buf)||glob("*cache*",buf)))));
+                                                    (hasPath&&glob("*chest*",buf))));
 
                 if(e->entity_type==PSDK_ENTITY_TYPE_SHRINE||c->shrine){
                     if(b.interactShrines)kind=InteractShrine;
@@ -634,13 +688,16 @@ struct Logic {
                     }
                 }else if(e->entity_type==PSDK_ENTITY_TYPE_AZMERI_WISP){
                     if(b.interactSpecial)kind=InteractSpecial;
-                }else if(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT&&c->targetable&&hasPath){
-                    if(isSpecialInteractPath(buf)){
-                        if(b.interactSpecial)kind=InteractSpecial;
-                    }else if(glob("*supplies*",buf)||glob("*supply*",buf)||glob("*cache*",buf)||
-                             glob("*chest*",buf)||glob("*strongbox*",buf)){
+                }else if(c->targetable){
+                    // Covers OTHER_IMPORTANT, UNIDENTIFIED, and RENDERABLE league objects (such as Conquerors Supplies!).
+                    if(supplyPath||iconSupply){
                         if(b.interactChests)kind=InteractChest;
-                    }else if(glob("*pottery*",buf)||glob("*urn*",buf)||glob("*cairn*",buf)){
+                    }else if(hasPath&&isSpecialInteractPath(buf)){
+                        if(b.interactSpecial)kind=InteractSpecial;
+                    }else if(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT&&hasPath&&glob("*chest*",buf)){
+                        if(b.interactChests)kind=InteractChest;
+                    }else if(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT&&hasPath&&
+                             (glob("*pottery*",buf)||glob("*urn*",buf)||glob("*cairn*",buf))){
                         if(b.interactPots)kind=InteractPot;
                     }
                 }
@@ -661,14 +718,14 @@ struct Logic {
                     if(!directLos&&highVal&&(onScreen||inRange)){
                         // High-value prop behind a pillar/corner on screen: snap to walkable edge and let A* verify/route!
                         approach=p;
-                        reachable=b.grid.snap(approach,10);
+                        reachable=b.grid.snap(approach,14);
                     }
                     if(reachable){
                         int approachD=dist(b.player,approach);
                         int effD=low(d,approachD);
                         int score=effD;
                         if(kind==InteractShrine)score=effD*5/10;
-                        else if(highValueChest)score=effD*60/100;
+                        else if(highValueChest)score=effD*55/100;
                         else if(kind==InteractSpecial)score=effD*75/100;
                         else if(kind==InteractChest)score=effD*85/100;
                         else score=effD*120/100;
@@ -1696,6 +1753,7 @@ struct Logic {
         nHit=0;
         nHazard=0;
         nInteract=0;
+        nProbes=0;
         nMobNodes=0;
         interactId=0;
         interactKind=InteractNone;

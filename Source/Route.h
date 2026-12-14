@@ -282,11 +282,11 @@ struct Grid{
     bool clearInteractLine(Cell player,Cell target,Cell& approachOut)const{
         if(clearSpellLine(player,target)){
             approachOut=target;
-            if(!walk(approachOut))snap(approachOut,10);
+            if(!walk(approachOut))snap(approachOut,14);
             return true;
         }
         Cell stand=target;
-        if(!snap(stand,10))return false;
+        if(!snap(stand,14))return false;
         if(!clearSpellLine(player,stand))return false;
         approachOut=stand;
         return true;

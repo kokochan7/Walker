@@ -1,4 +1,19 @@
-Walker 2.6.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 2.7.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 2.7.0
+- Conquerors of Wraeclast Supplies & League Object Detection Fix:
+  * Broadened Auto-Interact to inspect UNIDENTIFIED and RENDERABLE non-monster
+    entities (in addition to CHEST / OTHER_IMPORTANT / SHRINE), never dropping
+    sleeping or USELESS-flagged league props that carry a live Targetable,
+    Chest, Shrine, or MinimapIcon component.
+  * Added Conquerors of Wraeclast league path matching (*suppl*, *conqueror*,
+    *varric*, *stockpile*, *cargo*, *provision*, *ration*, *military*,
+    *caravan*, *warchest*, etc.) AND live MinimapIcon + Targetable fallback
+    (safely excluding Portals, Waypoints, Checkpoints, Stashes, NPCs, Doors,
+    and league encounter starters like Ritual/Essence/Breach/Expedition).
+  * Widened clearInteractLine walkable-edge snapping from 10 to 14 cells for
+    large supply wagons/carts, and added a Nearby Targetable / Icon Objects
+    probe inside Settings -> Diagnostics for instant SDK inspection.
 
 What's new in 2.6.0
 - Strict Health-Bar & Targetable Enemy Verification (No More Untargetable / No-HP Targets):
@@ -148,7 +163,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.6.0 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.7.0 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

@@ -1,0 +1,25 @@
+name: Publish Walker 2.7.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-2.7.0.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo '8594d7dfdf46c5bb3c24ff10e366f47e0ac2f299f358b86cd37ad3026319d9f7  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo 'a48cb9876ce97ad4c79f3ef5d1db6c65a4b99142ebde08c9326a5560e0122c5f  Walker.dll' | sha256sum -c -
+          gh release create v2.7.0 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 2.7.0' --notes 'Walker 2.7.0 fixes Conquerors of Wraeclast Supplies detection: broadens Auto-Interact to inspect UNIDENTIFIED and RENDERABLE non-monster entities (never dropping sleeping or USELESS-flagged league objects that carry a live Targetable, Chest, Shrine, or MinimapIcon component), adds Conquerors/Varric/Supplies league path matching AND live MinimapIcon + Targetable detection (safely excluding Portals, Waypoints, Checkpoints, Stashes, NPCs, Doors, and encounter starters like Ritual/Essence/Breach/Expedition), widens clearInteractLine walkable-edge snapping to 14 cells for large supply carts, and adds a Nearby Targetable / Icon Objects probe inside Settings -> Diagnostics. Close POEFixer and update via Plugins -> Plugin Manager / Add from GitHub, or extract Walker.zip beside Fixer.exe. Confirm WALKER 2.7.0 in Settings.'
