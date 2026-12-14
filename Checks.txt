@@ -1,7 +1,7 @@
 PASS shared Universal CRT heap imports (api-ms-win-crt-heap-l1-1-0.dll) and no legacy msvcrt dependency
 PASS Windows x64 COFF DLL exports (CreatePlugin, DestroyPlugin, PluginSDK_AttachHost, PluginSDK_BindImGui, PluginSDK_GetInfo)
 PASS Windows x64 Checks.cpp compilation clean
-PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.5.0
+PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.6.0
 PASS Grid builds 2x2 coarse & visited grids
 PASS Long path uses 2x2 coarse A*
 PASS 2x2 coarse A* detours wall rapidly
@@ -130,7 +130,7 @@ PASS DrawSettings renders cleanly with all 2.3.0 controls
 
 SUMMARY: 17 passed, 0 failed
 
-PASS PluginSDK_GetInfo version is 2.5.0
+PASS PluginSDK_GetInfo version is 2.6.0
 PASS Defaults: lootYieldEnabled=true, lootRange=40, lootWaitMs=650, interactRange=45
 PASS Toggle-to-run enabled cleanly
 PASS Rare Supplies deep inside unwalkable wagon is detected via clearInteractLine, snapped to walkable edge, and clicked
@@ -152,7 +152,7 @@ PASS DrawSettings and DrawUI render cleanly with LOOTING HUD state and Loot rang
 
 SUMMARY: 19 passed, 0 failed
 
-PASS PluginSDK_GetInfo version is 2.5.0
+PASS PluginSDK_GetInfo version is 2.6.0
 PASS 2.5.0 defaults: kiteAlwaysStrafe=OFF, secondaryRareBossOnly=ON, interactScreenRare=ON, interactRange=45
 PASS Toggle-to-run enabled cleanly
 PASS No unnecessary strafing at safe range: stands steady while holding Entangle ('Q')
@@ -174,4 +174,19 @@ PASS Walker.ini persists secondaryRareBossOnly, interactScreenRare, interactRang
 PASS DrawSettings renders cleanly with all 2.5.0 controls
 
 SUMMARY: 20 passed, 0 failed
+
+PASS PluginSDK_GetInfo version is 2.6.0
+PASS Skips monster with no Life component (no health bar)
+PASS Skips 1-HP dummy / decorative prop (hp_max <= 1)
+PASS Skips un-highlightable arena-wall guard (is_highlightable == 0)
+PASS Skips enemies with cannot_be_damaged / hidden_monster / untargetable / dormant / burrowed / frozen_in_time buffs
+PASS Attacks real enemy with valid health bar, highlightable=1, and normal combat buff
+PASS Skips monster entity carrying an Npc component
+PASS Viper Napuatzi arena: skips all 20 untargetable spear-wall guards (0 fake pack nodes) and focuses Boss
+PASS Watchdog starts tracking Normal target
+PASS Zero-damage watchdog auto-ignores Normal prop after 3.5s of zero HP/ES decrease
+PASS Zero-damage watchdog NEVER drops a Boss / Unique enemy
+PASS Watchdog keeps attacking Normal mob as long as its HP/ES is decreasing
+
+SUMMARY: 12 passed, 0 failed
 

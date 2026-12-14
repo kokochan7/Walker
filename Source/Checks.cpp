@@ -53,8 +53,8 @@ static int32_t areaRooms(PsdkAreaRoomVisitorFn visit,void* ud,uint64_t* rev){
     return 1;
 }
 static void enemies(PsdkEntityVisitorFn visit,void* ud){
-    ComponentAddressesAbi c{};c.positioned=c.targetable=1;
-    EntityInfoAbi e{};e.entity_type=PSDK_ENTITY_TYPE_MONSTER;e.is_valid=1;e.hp_current=50;e.grid_y=34;e.world_y=340;
+    ComponentAddressesAbi c{};c.positioned=c.targetable=c.life=1;
+    EntityInfoAbi e{};e.entity_type=PSDK_ENTITY_TYPE_MONSTER;e.is_valid=1;e.hp_current=50;e.hp_max=100;e.grid_y=34;e.world_y=340;
     if(ents==3){
         e.entity_type=PSDK_ENTITY_TYPE_OTHER_IMPORTANT;e.grid_x=98;
         e.path_addr=(uintptr_t)"Metadata/MiscellaneousObjects/Checkpoints/Checkpoint_Endgame_Boss";
@@ -84,7 +84,8 @@ static void setup(){
     h.enumerate_area_rooms=areaRooms;
     h.entities.enumerate=enemies;
     h.components.read_positioned=[](uintptr_t p,PositionedAbi* out){out->valid=1;out->is_friendly=p==2;return 1;};
-    h.components.read_targetable=[](uintptr_t p,TargetableAbi* out){out->valid=1;out->is_targetable=p==1;return 1;};
+    h.components.read_targetable=[](uintptr_t p,TargetableAbi* out){out->valid=1;out->is_targetable=(p==1);out->is_highlightable=(p==1);return 1;};
+    h.components.read_life=[](uintptr_t,LifeAbi* out){out->valid=1;out->health.valid=1;out->health.current=50;out->health.total=100;return 1;};
     h.render.world_to_screen=[](float x,float y,float,float* sx,float* sy){*sx=x+300;*sy=y+100;return 1;};
     memset(cells,0x11,sizeof(cells));memset(heights,0,sizeof(heights));
     b.h=&h;b.detectCapabilities();b.radius=60;b.look=20;b.navMode=NavBossOnly;b.endgameOnly=true;
@@ -146,7 +147,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"2.5.0"),"DLL metadata 2.5.0");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"2.6.0"),"DLL metadata 2.6.0");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

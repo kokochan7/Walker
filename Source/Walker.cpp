@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.5.0";
+static constexpr char version[]="2.6.0";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -565,7 +565,7 @@ struct Walker final : PluginV6 {
         detachedFlag=0;stallCount=dodgeCount=interactCount=0;
         subscribeEvents();
         reload();
-        b.logInfo("Walker 2.5.0 enabled");
+        b.logInfo("Walker 2.6.0 enabled");
     }
 
     void OnDisable()override{
@@ -1167,6 +1167,7 @@ struct Walker final : PluginV6 {
         // --- Priority 3a: Walker Combat (Simultaneous Move & Cast, Entangle + Rare/Boss Thrashing Vines) ---
         if(b.intent==1){
             progressAt=0;
+            b.trackAttackProgress(now);
             bool shouldEvadeOrKite=(b.inHazard||b.needKite||b.combatStrafe)&&b.hasKiteAim;
 
             if(cfg.inputMode==MoveWasd){
@@ -1241,6 +1242,7 @@ struct Walker final : PluginV6 {
 
         // Left combat: release continuously held cast key immediately!
         input.releaseCast();
+        b.watchTargetId=0;
 
         // --- Priority 3b: Walker Navigation & Ground Effect Evasion ---
         if(b.intent==2){

@@ -8,10 +8,16 @@ struct Hit {
     int tier;  // 0=Unique/Boss, 1=Rare, 2=Magic, 3=Normal
     int rarity;
     int subtype;
+    int hpPool; // current HP + ES for zero-damage invulnerable-prop watchdog
     Cell p;
     float x,y;
     float wx,wy,wz;
-    uintptr_t pos,target,actor;
+    uintptr_t pos,target,actor,life,buffs;
+};
+
+struct IgnoredEnemy {
+    unsigned id;
+    U64 ignoreUntil;
 };
 
 struct Hazard {
@@ -235,9 +241,15 @@ struct Logic {
     U64 bossLastSeenAt=0;
     int roomsTotal=0,roomsMatched=0;
 
-    // Combat candidates & predictive target-lead telemetry
+    // Combat candidates, zero-damage prop watchdog, & predictive target-lead telemetry
     static constexpr int kMaxHits=16;
+    static constexpr int kMaxIgnoredEnemies=16;
     Hit hits[kMaxHits]={};
+    IgnoredEnemy ignoredEnemies[kMaxIgnoredEnemies]={};
+    unsigned watchTargetId=0;
+    int watchTargetPool=0;
+    U64 watchTargetAt=0;
+    int aimHpPool=0;
     int nHit=0,tiles=0,matched=0;
     int radius=65,look=24;
     const char* status="Idle";
@@ -291,6 +303,8 @@ struct Logic {
         nHit=nHazard=nInteract=nCurLoot=nPrevLoot=nPendingLoot=matched=tiles=intent=0;
         seenLootHead=0;nearbyLootCount=0;lootWaitUntil=0;lootWaitActive=false;
         for(int i=0;i<kMaxSeenLoot;++i)seenLootIds[i]=0;
+        for(int i=0;i<kMaxIgnoredEnemies;++i)ignoredEnemies[i]={};
+        watchTargetId=0;watchTargetPool=0;watchTargetAt=0;aimHpPool=0;
         lastScan=gridRetry=skillScanAt=uiScanAt=0;
         zone=0;aimId=stickyId=0;aimRarity=0;aimTier=3;
         prevAimId=0;prevAimWx=prevAimWy=aimVelX=aimVelY=0;prevAimAt=0;aimLeadApplied=false;
@@ -673,13 +687,44 @@ struct Logic {
             return 1;
         }
 
-        // Monster filtering: skip invalid, dead, sleeping, or friendly/useless states.
-        if(!c||!c->positioned||!c->targetable||e->is_sleeping||!e->id||e->hp_current<=0||
+        // Monster filtering: ONLY attack real hostile enemies with a valid live health bar,
+        // highlightable/targetable state, and no untargetable / cannot_be_damaged / hidden buffs.
+        if(!c||!c->positioned||!c->targetable||c->npc||e->is_sleeping||!e->id||e->hp_current<=0||
+           (e->hp_max>0&&e->hp_max<=1)||
+           (b.h->components.read_life&&!c->life)||
            e->entity_state==PSDK_ENTITY_STATE_MONSTER_FRIENDLY||
            e->entity_state==PSDK_ENTITY_STATE_USELESS||
-           e->entity_state==PSDK_ENTITY_STATE_PINNACLE_BOSS_HIDDEN)return 1;
+           e->entity_state==PSDK_ENTITY_STATE_PINNACLE_BOSS_HIDDEN||
+           b.isEnemyIgnored(e->id,b.scanNow))return 1;
 
         int d=dist(b.player,p);
+
+        // Component-level verification BEFORE adding to Boss/Pack/Combat lists so untargetable
+        // arena-wall soldiers (e.g. Viper Napuatzi's spear-wall guards) or no-HP props NEVER
+        // fill hits[] or masquerade as high-density monster packs!
+        int hpPool=e->hp_current+high(0,e->es_current);
+        int verifyR=high(b.radius,150);
+        if(d<=verifyR*verifyR){
+            PositionedAbi pos{};
+            if(!b.h->components.read_positioned(c->positioned,&pos)||!pos.valid||pos.is_friendly)return 1;
+            TargetableAbi tg{};
+            if(!b.h->components.read_targetable(c->targetable,&tg)||!tg.valid||
+               !tg.is_targetable||!tg.is_highlightable||tg.hidden_from_player)return 1;
+            if(c->life&&b.h->components.read_life){
+                LifeAbi lf{};
+                if(!b.h->components.read_life(c->life,&lf)||!lf.valid||
+                   !lf.health.valid||lf.health.total<=1||lf.health.current<=0)return 1;
+                hpPool=lf.health.current+high(0,lf.energy_shield.current);
+            }
+            int closeCheckR=high(b.radius,95);
+            if(d<=closeCheckR*closeCheckR){
+                if(e->path_addr){
+                    char pbuf[256]={};
+                    if(b.readStr(e->path_addr,pbuf,sizeof(pbuf))&&isNonCombatMonsterPath(pbuf))return 1;
+                }
+                if(c->buffs&&b.hasUntargetableBuff(c->buffs))return 1;
+            }
+        }
 
         // Track live Boss / Pinnacle Boss / POI Monster for direct navigation.
         bool isBoss=(e->entity_subtype==PSDK_ENTITY_SUBTYPE_PINNACLE_BOSS||
@@ -726,10 +771,99 @@ struct Logic {
 
         int i=low(b.nHit,kMaxHits-1);
         while(i>0&&b.hits[i-1].score>score){b.hits[i]=b.hits[i-1];--i;}
-        b.hits[i]={e->id,d,score,tier,e->rarity,e->entity_subtype,p,sx,sy,
-                   e->world_x,e->world_y,e->world_z,c->positioned,c->targetable,c->actor};
+        b.hits[i]={e->id,d,score,tier,e->rarity,e->entity_subtype,hpPool,p,sx,sy,
+                   e->world_x,e->world_y,e->world_z,c->positioned,c->targetable,c->actor,c->life,c->buffs};
         if(b.nHit<kMaxHits)++b.nHit;
         return 1;
+    }
+
+    static bool isNonCombatMonsterPath(const char* path){
+        if(!path||!*path)return false;
+        return glob("*spearwall*",path)||
+               glob("*legionwall*",path)||
+               glob("*arenawall*",path)||
+               glob("*targetdummy*",path)||
+               glob("*statue_prop*",path)||
+               glob("*invisiblewall*",path);
+    }
+
+    static bool isUntargetableBuffName(const char* name){
+        if(!name||!*name)return false;
+        return glob("*cannot_be_damaged*",name)||
+               glob("*hidden_monster*",name)||
+               glob("*monster_hidden*",name)||
+               glob("*untargetable*",name)||
+               glob("*invisible_to_player*",name)||
+               glob("*no_target*",name)||
+               glob("*no_health_bar*",name)||
+               glob("*frozen_in_time*",name)||
+               glob("*invulnerable*",name)||
+               glob("*dormant*",name)||
+               glob("*submerged*",name)||
+               glob("*burrowed*",name)||
+               glob("*petrified*",name);
+    }
+
+    struct BuffCheckCtx {
+        const Logic* logic;
+        bool blocked;
+    };
+
+    static int32_t visitEnemyBuff(const BuffAbi* bf,void* ud){
+        auto* ctx=static_cast<BuffCheckCtx*>(ud);
+        if(!bf||!bf->name_addr)return 1;
+        char name[96]={};
+        if(ctx->logic->readStr(bf->name_addr,name,sizeof(name))&&isUntargetableBuffName(name)){
+            ctx->blocked=true;
+            return 0; // stop enumerating early
+        }
+        return 1;
+    }
+
+    bool hasUntargetableBuff(uintptr_t buffsAddr)const{
+        if(!buffsAddr||!h||!h->components.enumerate_buffs)return false;
+        BuffCheckCtx ctx{this,false};
+        h->components.enumerate_buffs(buffsAddr,visitEnemyBuff,&ctx);
+        return ctx.blocked;
+    }
+
+    bool isEnemyIgnored(unsigned id,U64 now)const{
+        if(!id)return false;
+        for(int i=0;i<kMaxIgnoredEnemies;++i){
+            if(ignoredEnemies[i].id==id&&now<ignoredEnemies[i].ignoreUntil)return true;
+        }
+        return false;
+    }
+
+    void ignoreEnemy(unsigned id,U64 now,U64 durationMs){
+        if(!id)return;
+        int slot=0;
+        for(int i=0;i<kMaxIgnoredEnemies;++i){
+            if(ignoredEnemies[i].id==id){slot=i;break;}
+            if(ignoredEnemies[i].id==0||now>=ignoredEnemies[i].ignoreUntil){slot=i;break;}
+            if(ignoredEnemies[i].ignoreUntil<ignoredEnemies[slot].ignoreUntil)slot=i;
+        }
+        ignoredEnemies[slot]={id,now+durationMs};
+    }
+
+    // Zero-damage prop watchdog: if Walker actively attacks a Normal/Magic entity for 3.5s
+    // and its HP+ES never drops by even 1 point, skip it for 15s (unkillable/untargetable prop).
+    void trackAttackProgress(U64 now){
+        if(intent!=1||!aimId||aimTier<=1||aimHpPool<=0){
+            watchTargetId=0;watchTargetPool=0;watchTargetAt=0;
+            return;
+        }
+        if(watchTargetId!=aimId||aimHpPool<watchTargetPool){
+            watchTargetId=aimId;
+            watchTargetPool=aimHpPool;
+            watchTargetAt=now;
+            return;
+        }
+        if(now-watchTargetAt>=3500){
+            ignoreEnemy(aimId,now,15000);
+            watchTargetId=0;watchTargetPool=0;watchTargetAt=0;
+            stickyId=0;
+        }
     }
 
     bool onScreenPoint(float x,float y)const{
@@ -748,6 +882,7 @@ struct Logic {
         closestEnemyIsBoss=false;
         incomingThreat=false;
         aimLeadApplied=false;
+        aimHpPool=0;
 
         bool picked=false;
         int checkedActors=0;
@@ -755,13 +890,10 @@ struct Logic {
 
         for(int i=0;i<nHit;i++){
             const Hit& t=hits[i];
-            PositionedAbi p{};TargetableAbi a{};
-            if(!h->components.read_positioned(t.pos,&p)||!p.valid||p.is_friendly)continue;
-            if(!h->components.read_targetable(t.target,&a)||!a.valid||!a.is_targetable||a.hidden_from_player)continue;
 
             if(!picked){
                 aimX=t.x;aimY=t.y;aimCell=t.p;aimId=t.id;stickyId=t.id;
-                aimRarity=t.rarity;aimTier=t.tier;
+                aimRarity=t.rarity;aimTier=t.tier;aimHpPool=t.hpPool;
                 chosen=t;
                 picked=true;
             }
@@ -784,7 +916,7 @@ struct Logic {
             }
         }
         if(!picked){
-            stickyId=0;aimRarity=0;aimTier=3;
+            stickyId=0;aimRarity=0;aimTier=3;aimHpPool=0;
             prevAimId=0;aimVelX=aimVelY=0;prevAimAt=0;
             return false;
         }

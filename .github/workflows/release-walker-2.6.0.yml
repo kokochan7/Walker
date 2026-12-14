@@ -1,0 +1,25 @@
+name: Publish Walker 2.6.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-2.6.0.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo '4ed145e8372f3c786822c8e278a8c55283ad4e29c3433754427b5cbf1be02a11  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo '6a1fdb6539fbf1e06a0503b7cf48aa3e6f60cf398a1a3a38b0d519d5ce1f59de  Walker.dll' | sha256sum -c -
+          gh release create v2.6.0 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 2.6.0' --notes 'Walker 2.6.0 ensures Walker only attacks real hostile enemies with an active health bar: requires a valid SDK Life component (read_life: health.valid, total > 1, current > 0; rejects missing-Life and 1-HP decorative props), enforces both is_targetable AND is_highlightable (plus !hidden_from_player, !is_friendly, no Npc component) BEFORE adding monsters to combat/boss/pack lists so untargetable arena-wall guards like Viper Napuatzi Vaal spear-wall soldiers are completely ignored, filters out cannot_be_damaged / hidden_monster / untargetable / dormant / submerged / burrowed / frozen_in_time / invulnerable buffs via enumerate_buffs, and adds a 3.5s zero-damage prop watchdog for Normal/Magic entities. Close POEFixer and update via Plugins -> Plugin Manager / Add from GitHub, or extract Walker.zip beside Fixer.exe. Confirm WALKER 2.6.0 in Settings.'

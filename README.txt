@@ -1,4 +1,20 @@
-Walker 2.5.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 2.6.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 2.6.0
+- Strict Health-Bar & Targetable Enemy Verification (No More Untargetable / No-HP Targets):
+  * Enemies must now have a live SDK Life component with a real health bar
+    (read_life: health.valid, total > 1, current > 0; rejects missing-Life and
+    1-HP dummy/arena-wall entities like Viper Napuatzi's Vaal spear-wall guards).
+  * Enforces both is_targetable AND is_highlightable (and !hidden_from_player,
+    !is_friendly, no Npc component) BEFORE adding monsters to combat lists, boss
+    detection, or high-density pack clustering — so rows of untargetable arena
+    guards can never steal combat slots or look like a monster pack.
+  * Inspects entity buffs via SDK enumerate_buffs to skip enemies carrying
+    cannot_be_damaged, hidden_monster, untargetable, dormant, submerged,
+    burrowed, frozen_in_time, or invulnerable buffs.
+  * Adds a conservative 3.5s zero-damage prop watchdog for Normal/Magic entities
+    so Walker automatically ignores any unknown unkillable prop whose HP+ES
+    never decreases under active fire.
 
 What's new in 2.5.0
 - Eliminated Unnecessary Strafing:
@@ -132,7 +148,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.5.0 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.6.0 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.
