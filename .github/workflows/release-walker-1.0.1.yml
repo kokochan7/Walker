@@ -17,7 +17,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > Walker.zip
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
           echo '45518b7e755a1160efa944f4812931d2d84ec8f0363b1c71c564ccab2dc4eb39  Walker.zip' | sha256sum -c -
           test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
           unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
