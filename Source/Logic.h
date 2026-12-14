@@ -39,7 +39,15 @@ struct InteractCand {
     Cell approach;  // nearest walkable floor cell adjacent to prop (for wagons/Supplies/chests)
     float x,y;
     bool hasScreen;
+    bool highValue; // Shrine or Magic/Rare/Unique Chest/Supplies/Strongbox
+    bool directLos; // true if clearInteractLine succeeded; false means A* detour needed
     uintptr_t chest,shrine,targetable,transitionable;
+};
+
+struct MobNode {
+    Cell p;
+    int d;
+    int weight; // Normal=1, Magic=2, Rare=4
 };
 
 struct LootCand {
@@ -71,9 +79,9 @@ struct SkillBarSlot {
 };
 
 enum NavMode : int {
-    NavAuto = 0,         // Explore -> Monsters -> Boss
+    NavAuto = 0,         // Explore -> High-Density Packs -> Boss (with Boss Checkpoint lock)
     NavBossOnly = 1,     // Boss/Room/Tile/Checkpoint only
-    NavClearExplore = 2, // Nearest Monster -> Unexplored Frontier
+    NavClearExplore = 2, // Monsters -> Unexplored Frontier
     NavCombatOnly = 3,   // Combat casting only (no walking)
 };
 
@@ -85,6 +93,7 @@ enum GoalKind : int {
     GoalTile = 4,
     GoalMonster = 5,
     GoalFrontier = 6,
+    GoalInteract = 7,
 };
 
 struct Logic {
@@ -105,7 +114,7 @@ struct Logic {
 
     // Kiting, Entangle, Ground Effect & Dodge Roll configuration synced from WalkerConfig
     bool kiteEnabled=true;
-    bool kiteAlwaysStrafe=true;
+    bool kiteAlwaysStrafe=false;
     int kiteRange=32;
     bool entangleLead=true;
     bool avoidGroundEffects=true;
@@ -121,7 +130,8 @@ struct Logic {
 
     // Auto-interact configuration synced from WalkerConfig
     bool interactEnabled=true;
-    int interactRange=35;
+    int interactRange=45;
+    bool interactScreenRare=true;
     bool interactShrines=true;
     bool interactChests=true;
     bool interactPots=true;
@@ -203,16 +213,26 @@ struct Logic {
     Cell interactApproach{};
     float interactApproachX=0,interactApproachY=0;
     bool hasInteractApproachScreen=false;
+    bool interactNeedsRoute=false;
 
-    // Goal tracking (supports multiple boss room/tile candidates without deadlocking)
+    // Goal tracking, travel momentum (anti-backtrack), mob density clusters, and boss checkpoint lock
     static constexpr int kMaxCands=8;
+    static constexpr int kMaxMobNodes=48;
     GoalCand cands[kMaxCands]={};
     int candCount=0;
     int goalKind=GoalNone;
     Cell player{},goal{},rawGoal{};
-    Cell liveBossPos{},checkpointPos{},nearestMonsterPos{};
-    bool hasLiveBoss=false,hasCheckpoint=false,hasNearestMonster=false;
+    Cell prevTrackPos{};
+    bool hasTrackPos=false;
+    float headX=0.f,headY=0.f;
+    Cell liveBossPos{},checkpointPos{},nearestMonsterPos{},densePackPos{};
+    bool hasLiveBoss=false,hasCheckpoint=false,hasNearestMonster=false,hasDensePack=false;
     int nearestMonsterDist=0x3fffffff;
+    int densePackWeight=0,densePackCount=0;
+    MobNode mobNodes[kMaxMobNodes]={};
+    int nMobNodes=0;
+    bool bossCheckpointReached=false,bossWasLive=false,bossDefeated=false;
+    U64 bossLastSeenAt=0;
     int roomsTotal=0,roomsMatched=0;
 
     // Combat candidates & predictive target-lead telemetry
@@ -260,8 +280,12 @@ struct Logic {
         if(route)route->reset();
         area[0]=0;areaName[0]=0;
         hasGoal=checkpoint=ambiguous=inMap=false;
-        hasLiveBoss=hasCheckpoint=hasNearestMonster=false;
+        hasLiveBoss=hasCheckpoint=hasNearestMonster=hasDensePack=false;
         nearestMonsterDist=0x3fffffff;
+        densePackWeight=densePackCount=nMobNodes=0;
+        hasTrackPos=false;headX=headY=0.f;
+        bossCheckpointReached=bossWasLive=bossDefeated=false;
+        bossLastSeenAt=0;
         candCount=0;goalKind=GoalNone;
         roomsTotal=roomsMatched=0;roomRevision=0;
         nHit=nHazard=nInteract=nCurLoot=nPrevLoot=nPendingLoot=matched=tiles=intent=0;
@@ -270,7 +294,7 @@ struct Logic {
         lastScan=gridRetry=skillScanAt=uiScanAt=0;
         zone=0;aimId=stickyId=0;aimRarity=0;aimTier=3;
         prevAimId=0;prevAimWx=prevAimWy=aimVelX=aimVelY=0;prevAimAt=0;aimLeadApplied=false;
-        interactId=0;interactKind=InteractNone;interactDistSq=0;hasInteractApproachScreen=false;
+        interactId=0;interactKind=InteractNone;interactDistSq=0;hasInteractApproachScreen=false;interactNeedsRoute=false;
         for(int i=0;i<kMaxInteractRec;++i)interactRecs[i]={};
         cachedScale=0;areaDirty=false;
         playerUsingAbility=playerMoving=deathScreenOpen=hostAutoActive=false;
@@ -530,10 +554,17 @@ struct Logic {
                               e->entity_type==PSDK_ENTITY_TYPE_AREA_TRANSITION);
             // Note: static Chests/Supplies/Shrines may report is_sleeping!=0; never drop them on is_sleeping!
             bool allowSleep=isChestOrShrine||!e->is_sleeping;
+            bool isHighValueCand=isInteractType&&
+                ((e->entity_type==PSDK_ENTITY_TYPE_SHRINE||(c&&c->shrine))||
+                 (e->entity_subtype>=PSDK_ENTITY_SUBTYPE_CHEST_MAGIC&&
+                  e->entity_subtype<=PSDK_ENTITY_SUBTYPE_OMEN_CHEST)||
+                 e->rarity>=1);
+            bool inRange=(d<=b.interactRange*b.interactRange);
+            bool allowScreenRare=(!inRange&&b.interactScreenRare&&isHighValueCand&&d<=150*150);
             bool wantInteract=b.interactEnabled&&!blockedType&&isInteractType&&allowSleep&&
                               c&&(c->targetable||c->chest||c->shrine)&&
                               e->id&&e->entity_state!=PSDK_ENTITY_STATE_USELESS&&
-                              d<=b.interactRange*b.interactRange&&
+                              (inRange||allowScreenRare)&&
                               !b.isInteractIgnored(e->id,b.scanNow);
 
             char buf[512]={};
@@ -565,13 +596,14 @@ struct Logic {
                 }
             }
 
-            // 3. Nearby world interactables: Shrines, Rare Supplies, Chests, Strongboxes, Pots, Effigies, Wisps.
+            // 3. Nearby & on-screen world interactables: Shrines, Rare Supplies, Chests, Strongboxes, Pots, Effigies, Wisps.
             if(wantInteract){
                 if(hasPath&&isExcludedInteractPath(buf))return 1;
                 int kind=InteractNone;
                 bool highValueChest=(e->entity_subtype>=PSDK_ENTITY_SUBTYPE_CHEST_MAGIC&&
                                      e->entity_subtype<=PSDK_ENTITY_SUBTYPE_OMEN_CHEST)||
-                                    (e->rarity>=1&&(e->entity_type==PSDK_ENTITY_TYPE_CHEST||c->chest));
+                                    (e->rarity>=1&&(e->entity_type==PSDK_ENTITY_TYPE_CHEST||c->chest||
+                                                    (hasPath&&(glob("*supplies*",buf)||glob("*supply*",buf)||glob("*chest*",buf)||glob("*strongbox*",buf)||glob("*cache*",buf)))));
 
                 if(e->entity_type==PSDK_ENTITY_TYPE_SHRINE||c->shrine){
                     if(b.interactShrines)kind=InteractShrine;
@@ -599,26 +631,42 @@ struct Logic {
                     }
                 }
 
-                Cell approach{};
-                if(kind!=InteractNone&&b.grid.clearInteractLine(b.player,p,approach)){
-                    int approachD=dist(b.player,approach);
-                    int effD=low(d,approachD);
-                    int score=effD;
-                    if(kind==InteractShrine)score=effD*5/10;
-                    else if(highValueChest)score=effD*60/100;
-                    else if(kind==InteractSpecial)score=effD*75/100;
-                    else if(kind==InteractChest)score=effD*85/100;
-                    else score=effD*120/100;
+                if(kind!=InteractNone){
+                    float sx=0,sy=0;
+                    bool projected=b.h->render.world_to_screen(e->world_x,e->world_y,e->world_z,&sx,&sy)!=0;
+                    bool onScreen=projected&&b.onScreenPoint(sx,sy);
+                    bool hasSafeScreen=projected&&b.safePoint(sx,sy);
+                    bool highVal=(kind==InteractShrine||highValueChest);
 
-                    if(b.nInteract<kMaxInteract||score<b.interacts[kMaxInteract-1].score){
-                        float sx=0,sy=0;
-                        bool hasScreen=b.h->render.world_to_screen(e->world_x,e->world_y,e->world_z,&sx,&sy)&&
-                                       b.safePoint(sx,sy);
-                        int i=low(b.nInteract,kMaxInteract-1);
-                        while(i>0&&b.interacts[i-1].score>score){b.interacts[i]=b.interacts[i-1];--i;}
-                        b.interacts[i]={e->id,d,approachD,score,kind,p,approach,sx,sy,hasScreen,
-                                        c->chest,c->shrine,c->targetable,c->transitionable};
-                        if(b.nInteract<kMaxInteract)++b.nInteract;
+                    // Beyond interactRange: ONLY accept if it's a visible on-screen Magic/Rare Chest, Supplies, or Shrine!
+                    if(!inRange&&!(highVal&&onScreen))return 1;
+
+                    Cell approach{};
+                    bool directLos=b.grid.clearInteractLine(b.player,p,approach);
+                    bool reachable=directLos;
+                    if(!directLos&&highVal&&(onScreen||inRange)){
+                        // High-value prop behind a pillar/corner on screen: snap to walkable edge and let A* verify/route!
+                        approach=p;
+                        reachable=b.grid.snap(approach,10);
+                    }
+                    if(reachable){
+                        int approachD=dist(b.player,approach);
+                        int effD=low(d,approachD);
+                        int score=effD;
+                        if(kind==InteractShrine)score=effD*5/10;
+                        else if(highValueChest)score=effD*60/100;
+                        else if(kind==InteractSpecial)score=effD*75/100;
+                        else if(kind==InteractChest)score=effD*85/100;
+                        else score=effD*120/100;
+                        if(!directLos)score=score*13/10; // prefer direct-LOS props before detouring around pillars
+
+                        if(b.nInteract<kMaxInteract||score<b.interacts[kMaxInteract-1].score){
+                            int i=low(b.nInteract,kMaxInteract-1);
+                            while(i>0&&b.interacts[i-1].score>score){b.interacts[i]=b.interacts[i-1];--i;}
+                            b.interacts[i]={e->id,d,approachD,score,kind,p,approach,sx,sy,hasSafeScreen,
+                                            highVal,directLos,c->chest,c->shrine,c->targetable,c->transitionable};
+                            if(b.nInteract<kMaxInteract)++b.nInteract;
+                        }
                     }
                 }
             }
@@ -642,11 +690,19 @@ struct Logic {
             b.hasLiveBoss=true;
         }
 
-        // Track nearest loaded hostile monster for chase/clear navigation fallback.
-        if(d<b.nearestMonsterDist&&d>8*8){
-            b.nearestMonsterDist=d;
-            b.nearestMonsterPos=p;
-            b.hasNearestMonster=true;
+        // Record live monster positions for high-density pack clustering & low-backtrack fallback.
+        if(d>8*8){
+            if(!isBoss&&b.nMobNodes<kMaxMobNodes){
+                int wt=(e->rarity>=2)?4:((e->rarity==1)?2:1);
+                b.mobNodes[b.nMobNodes++]={p,d,wt};
+            }
+            // Prefer monsters in unvisited chunks over stray mobs far back in already-explored chunks.
+            int navD=b.grid.chunkVisited(p)?(d*2):d;
+            if(navD<b.nearestMonsterDist){
+                b.nearestMonsterDist=navD;
+                b.nearestMonsterPos=p;
+                b.hasNearestMonster=true;
+            }
         }
 
         // Combat candidate check within cast radius.
@@ -674,6 +730,11 @@ struct Logic {
                    e->world_x,e->world_y,e->world_z,c->positioned,c->targetable,c->actor};
         if(b.nHit<kMaxHits)++b.nHit;
         return 1;
+    }
+
+    bool onScreenPoint(float x,float y)const{
+        return x>snap.screen_width*.03f&&x<snap.screen_width*.97f&&
+               y>snap.screen_height*.04f&&y<snap.screen_height*.88f;
     }
 
     bool safePoint(float x,float y)const{
@@ -896,6 +957,7 @@ struct Logic {
             interactDistSq=effD;
             interactCell=t.p;
             interactApproach=t.approach;
+            interactNeedsRoute=(!t.directLos)||(effD>kInteractClickDist*kInteractClickDist&&!grid.clearLine(player,t.approach));
             hasInteractApproachScreen=projectCell(t.approach,interactApproachX,interactApproachY);
             return true;
         }
@@ -1250,6 +1312,68 @@ struct Logic {
         hasGoal=false;goalKind=GoalNone;
     }
 
+    void selectBestMobPack(){
+        hasDensePack=false;
+        densePackWeight=0;
+        densePackCount=0;
+        if(nMobNodes<2)return;
+
+        float bestScore=1e18f;
+        float hLen=sqrtf(headX*headX+headY*headY);
+        bool hasH=(hLen>0.25f);
+        float hnx=hasH?(headX/hLen):0.f;
+        float hny=hasH?(headY/hLen):0.f;
+
+        for(int i=0;i<nMobNodes;++i){
+            const MobNode& a=mobNodes[i];
+            if(a.d>145*145)continue;
+            int wSum=0,cnt=0;
+            for(int j=0;j<nMobNodes;++j){
+                if(dist(a.p,mobNodes[j].p)<=28*28){
+                    wSum+=mobNodes[j].weight;
+                    ++cnt;
+                }
+            }
+            // High-density pack: 3+ monsters grouped together, or 2+ monsters with Rare/Magic density (weight >= 5).
+            if(cnt<3&&!(cnt>=2&&wSum>=5))continue;
+
+            float dCell=sqrtf((float)high(1,a.d));
+            float score=dCell/(float)wSum;
+            // Strongly prefer dense packs in UNVISITED areas ahead of travel heading; avoid backtracking!
+            if(!grid.chunkVisited(a.p))score*=0.55f;
+            else score*=1.65f;
+            if(hasH&&dCell>12.f){
+                float dot=((float)(a.p.x-player.x)*hnx+(float)(a.p.y-player.y)*hny)/dCell;
+                score*=(1.0f-0.25f*dot);
+            }
+            if(score<bestScore){
+                bestScore=score;
+                densePackPos=a.p;
+                densePackWeight=wSum;
+                densePackCount=cnt;
+                hasDensePack=true;
+            }
+        }
+    }
+
+    void updateBossLock(U64 now){
+        if(hasLiveBoss){
+            bossLastSeenAt=now;
+            if(dist(player,liveBossPos)<=85*85||bossCheckpointReached){
+                bossCheckpointReached=true;
+                bossWasLive=true;
+                bossDefeated=false;
+            }
+        }
+        if(hasCheckpoint&&dist(player,checkpointPos)<=45*45&&!bossDefeated){
+            bossCheckpointReached=true;
+        }
+        if(bossWasLive&&!hasLiveBoss&&bossLastSeenAt>0&&now-bossLastSeenAt>=2000){
+            bossDefeated=true;
+            bossCheckpointReached=false;
+        }
+    }
+
     void selectNavigationGoal(){
         if(navMode==NavBossOnly){
             selectBossGoal();
@@ -1257,29 +1381,64 @@ struct Logic {
         }
 
         if(navMode==NavAuto){
-            // Auto (Explore -> Monsters -> Boss):
-            // 1. Explore unexplored walkable map chunks first.
+            // Auto:
+            // 0. Boss Checkpoint / Arena Lock: once boss checkpoint or arena is reached, fight the boss
+            //    immediately rather than turning around to continue exploring!
+            if(bossCheckpointReached&&!bossDefeated){
+                if(hasLiveBoss&&dist(player,liveBossPos)>14*14){
+                    setGoal(liveBossPos,GoalLiveBoss);
+                    return;
+                }
+                int bestIdx=-1,bestD=110*110;
+                for(int i=0;i<candCount;++i){
+                    if(cands[i].visited)continue;
+                    int d=dist(player,cands[i].p);
+                    if(d<bestD){bestD=d;bestIdx=i;}
+                }
+                if(bestIdx>=0){
+                    setGoal(cands[bestIdx].p,cands[bestIdx].kind);
+                    return;
+                }
+                if(hasLiveBoss){
+                    hasGoal=false;goalKind=GoalNone;
+                    return;
+                }
+            }
+
+            // 1. Focus high-density monster packs (preferring unexplored/forward packs, avoiding backtracking).
+            if(hasDensePack){
+                setGoal(densePackPos,GoalMonster);
+                return;
+            }
+
+            // 2. Explore unexplored walkable map chunks using forward momentum & cluster-size scoring.
             if(hasGoal&&goalKind==GoalFrontier&&!grid.chunkVisited(goal)&&dist(player,goal)>20*20&&route&&route->state>=0){
                 return;
             }
             Cell frontier{};
-            if(grid.findFrontier(player,frontier)){
+            if(grid.findFrontier(player,frontier,headX,headY)){
                 setGoal(frontier,GoalFrontier);
                 return;
             }
-            // 2. Clear any remaining loaded monsters.
+
+            // 3. Clear any remaining loaded monsters once map is explored.
             if(hasNearestMonster){
                 setGoal(nearestMonsterPos,GoalMonster);
                 return;
             }
-            // 3. Finish with the Boss / Boss room.
+
+            // 4. Finish with the Boss / Boss room.
             selectBossGoal();
             return;
         }
 
-        // NavClearExplore: Monsters -> Explore
+        // NavClearExplore: Boss/Dense Packs -> Monsters -> Explore
         if(hasLiveBoss&&dist(player,liveBossPos)>14*14){
             setGoal(liveBossPos,GoalLiveBoss);
+            return;
+        }
+        if(hasDensePack){
+            setGoal(densePackPos,GoalMonster);
             return;
         }
         if(hasNearestMonster){
@@ -1290,7 +1449,7 @@ struct Logic {
             return;
         }
         Cell frontier{};
-        if(grid.findFrontier(player,frontier)){
+        if(grid.findFrontier(player,frontier,headX,headY)){
             setGoal(frontier,GoalFrontier);
         }else{
             hasGoal=false;goalKind=GoalNone;
@@ -1322,6 +1481,7 @@ struct Logic {
             case GoalTile:       return "Boss tile";
             case GoalMonster:    return "Monster pack";
             case GoalFrontier:   return "Unexplored area";
+            case GoalInteract:   return "Chest / Supplies";
             default:             return "None";
         }
     }
@@ -1383,9 +1543,19 @@ struct Logic {
             return;
         }
 
+        // Update smoothed travel heading to reduce backtracking during frontier exploration.
+        if(!hasTrackPos){
+            prevTrackPos=player;
+            hasTrackPos=true;
+        }else if(dist(player,prevTrackPos)>=6*6){
+            headX=headX*0.65f+(float)(player.x-prevTrackPos.x)*0.35f;
+            headY=headY*0.65f+(float)(player.y-prevTrackPos.y)*0.35f;
+            prevTrackPos=player;
+        }
+
         resolveScale();
         trackDamageBurst(now);
-        grid.markVisited(player,44);
+        grid.markVisited(player,62);
         scanDestinations(now);
 
         // Single-pass entity scan for ground loot, interactables, combat targets, ground effects, and checkpoints.
@@ -1394,14 +1564,19 @@ struct Logic {
         nHit=0;
         nHazard=0;
         nInteract=0;
+        nMobNodes=0;
         interactId=0;
         interactKind=InteractNone;
         interactDistSq=0;
         hasInteractApproachScreen=false;
+        interactNeedsRoute=false;
         hasLiveBoss=false;
         hasNearestMonster=false;
         nearestMonsterDist=0x3fffffff;
         h->entities.enumerate(visitEntity,this);
+
+        selectBestMobPack();
+        updateBossLock(now);
 
         bool hasEnemy=chooseEnemy(now);
         evaluateKiteAndDodge(hasEnemy);
@@ -1424,15 +1599,38 @@ struct Logic {
 
         // Priority 2: World Interactions (Chests, Rare Supplies, Shrines, Effigies, Pots, etc.).
         if(interactEnabled&&chooseInteract(now)){
-            intent=3;
-            switch(interactKind){
-                case InteractShrine:  status="Activating Shrine"; break;
-                case InteractChest:   status="Opening Chest / Supplies"; break;
-                case InteractPot:     status="Breaking Pot / Urn"; break;
-                case InteractSpecial: status="Activating Effigy / Special"; break;
-                default:              status="Interacting"; break;
+            bool interactValid=true;
+            if(interactNeedsRoute&&route){
+                if(goalKind!=GoalInteract||dist(goal,interactApproach)>4*4){
+                    setGoal(interactApproach,GoalInteract);
+                }
+                if(!route->state)route->begin(grid,player,goal);
+                if(route->state==1)route->advance(grid,3500);
+                if(route->state!=2){
+                    // Behind a sealed dungeon wall or too far around an impassable barrier: reject cleanly!
+                    ignoreInteract(interactId,now,15000);
+                    interactId=0;interactKind=InteractNone;
+                    hasGoal=false;goalKind=GoalNone;
+                    route->reset();
+                    interactValid=false;
+                }else{
+                    Cell stepCell{};
+                    if(route->step(grid,player,look,stepCell)){
+                        hasInteractApproachScreen=projectCell(stepCell,interactApproachX,interactApproachY);
+                    }
+                }
             }
-            return;
+            if(interactValid){
+                intent=3;
+                switch(interactKind){
+                    case InteractShrine:  status="Activating Shrine"; break;
+                    case InteractChest:   status="Opening Chest / Supplies"; break;
+                    case InteractPot:     status="Breaking Pot / Urn"; break;
+                    case InteractSpecial: status="Activating Effigy / Special"; break;
+                    default:              status="Interacting"; break;
+                }
+                return;
+            }
         }
 
         // Priority 3a: Walker Combat (Unique -> Rare -> Magic -> Normal, simultaneous Entangle move+cast).
@@ -1459,7 +1657,7 @@ struct Logic {
         }
         if(dist(player,goal)<=12*12){
             if(goalKind==GoalFrontier){
-                grid.markVisited(goal,32);
+                grid.markVisited(goal,48);
                 hasGoal=false;goalKind=GoalNone;
             }
             status="Reached destination";
@@ -1512,6 +1710,7 @@ struct Logic {
         }
         intent=2;
         status=(goalKind==GoalFrontier)?"Exploring map":
-               (goalKind==GoalMonster)?"Moving to monsters":"Navigating to boss";
+               (goalKind==GoalMonster)?(hasDensePack?"Moving to dense pack":"Moving to monsters"):
+               (bossCheckpointReached?"Engaging map boss":"Navigating to boss");
     }
 };

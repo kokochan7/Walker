@@ -140,6 +140,7 @@ struct WalkerConfig {
     bool toggleMode=true;     // true=Toggle to run (default), false=Hold to run
     int primary=16;           // 'Q' (0..25 => A..Z)
     int secondary=0;          // 0=Off, 1..26 => A..Z
+    bool secondaryRareBossOnly=true; // cast secondary (e.g. Thrashing Vines) only once on Rare / Unique / Boss
     int move=19;              // 'T' (used in Click to Move mode)
     int primarySlot=-1;       // -1=Auto/Unlinked, 0..15 => SkillBarSlot
     int secondarySlot=-1;     // -1=Auto/Unlinked, 0..15 => SkillBarSlot
@@ -151,8 +152,8 @@ struct WalkerConfig {
     int navMode=0;            // NavAuto
 
     // Kiting, Entangle & Ground Effect avoidance
-    bool kiteEnabled=true;          // move away / orbit enemies while casting
-    bool kiteAlwaysStrafe=true;     // smoothly orbit/strafe in combat instead of stopping at safe range
+    bool kiteEnabled=true;          // move away from close enemies / hazards while casting
+    bool kiteAlwaysStrafe=false;    // optional: keep orbiting even at safe range (off by default to avoid unnecessary strafing)
     int kiteRange=32;               // desired safe spacing from enemies in grid cells
     bool continuousCast=true;       // hold Primary skill key while moving with WASD (simultaneous move+cast)
     bool entangleLead=true;         // predict moving enemies slightly for Entangle / ground AoE placement
@@ -173,7 +174,8 @@ struct WalkerConfig {
 
     // Auto-interact with nearby Chests, Shrines, Effigies, Supplies, Pots, etc.
     bool interactEnabled=true;      // master switch for nearby world interactables
-    int interactRange=35;           // detection/approach range in grid cells
+    int interactRange=45;           // detection/approach range in grid cells (up to 150)
+    bool interactScreenRare=true;   // automatically walk to & open any on-screen Magic/Rare Chest, Supplies, or Shrine
     int interactKey=0;              // 0=Left Click (default), or VK code for Interact keybind
     bool interactShrines=true;      // click unused Shrines
     bool interactChests=true;       // click unopened Chests, Strongboxes, Caches, Supplies
@@ -205,9 +207,9 @@ struct WalkerConfig {
         if(!Hotkeys::supported(dodgeKey))dodgeKey=0x20;
         dodgeCooldownMs=high(500,low(5000,dodgeCooldownMs));
         dodgeDamagePct=high(3,low(50,dodgeDamagePct));
-        lootRange=high(15,low(60,lootRange));
+        lootRange=high(15,low(80,lootRange));
         lootWaitMs=high(200,low(2500,lootWaitMs));
-        interactRange=high(10,low(60,interactRange));
+        interactRange=high(10,low(150,interactRange));
         if(interactKey!=0&&!Hotkeys::supported(interactKey))interactKey=0;
     }
 
@@ -220,6 +222,7 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"ToggleMode",toggleMode?1:0);
         ok&=Hotkeys::writeInt(file,L"Primary",primary);
         ok&=Hotkeys::writeInt(file,L"Secondary",secondary);
+        ok&=Hotkeys::writeInt(file,L"SecondaryRareBossOnly",secondaryRareBossOnly?1:0);
         ok&=Hotkeys::writeInt(file,L"Move",move);
         ok&=Hotkeys::writeInt(file,L"PrimarySlot",primarySlot);
         ok&=Hotkeys::writeInt(file,L"SecondarySlot",secondarySlot);
@@ -246,6 +249,7 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"LootWaitMs",lootWaitMs);
         ok&=Hotkeys::writeInt(file,L"InteractEnabled",interactEnabled?1:0);
         ok&=Hotkeys::writeInt(file,L"InteractRange",interactRange);
+        ok&=Hotkeys::writeInt(file,L"InteractScreenRare",interactScreenRare?1:0);
         ok&=Hotkeys::writeInt(file,L"InteractKey",interactKey);
         ok&=Hotkeys::writeInt(file,L"InteractShrines",interactShrines?1:0);
         ok&=Hotkeys::writeInt(file,L"InteractChests",interactChests?1:0);
@@ -270,6 +274,7 @@ struct WalkerConfig {
         toggleMode        =GetPrivateProfileIntW(L"Walker",L"ToggleMode",toggleMode?1:0,file)!=0;
         primary           =(int)GetPrivateProfileIntW(L"Walker",L"Primary",primary,file);
         secondary         =(int)GetPrivateProfileIntW(L"Walker",L"Secondary",secondary,file);
+        secondaryRareBossOnly=GetPrivateProfileIntW(L"Walker",L"SecondaryRareBossOnly",secondaryRareBossOnly?1:0,file)!=0;
         move              =(int)GetPrivateProfileIntW(L"Walker",L"Move",move,file);
         primarySlot       =(int)GetPrivateProfileIntW(L"Walker",L"PrimarySlot",primarySlot,file);
         secondarySlot     =(int)GetPrivateProfileIntW(L"Walker",L"SecondarySlot",secondarySlot,file);
@@ -296,6 +301,7 @@ struct WalkerConfig {
         lootWaitMs        =(int)GetPrivateProfileIntW(L"Walker",L"LootWaitMs",lootWaitMs,file);
         interactEnabled   =GetPrivateProfileIntW(L"Walker",L"InteractEnabled",interactEnabled?1:0,file)!=0;
         interactRange     =(int)GetPrivateProfileIntW(L"Walker",L"InteractRange",interactRange,file);
+        interactScreenRare=GetPrivateProfileIntW(L"Walker",L"InteractScreenRare",interactScreenRare?1:0,file)!=0;
         interactKey       =(int)GetPrivateProfileIntW(L"Walker",L"InteractKey",interactKey,file);
         interactShrines   =GetPrivateProfileIntW(L"Walker",L"InteractShrines",interactShrines?1:0,file)!=0;
         interactChests    =GetPrivateProfileIntW(L"Walker",L"InteractChests",interactChests?1:0,file)!=0;

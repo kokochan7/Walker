@@ -1,7 +1,7 @@
 PASS shared Universal CRT heap imports (api-ms-win-crt-heap-l1-1-0.dll) and no legacy msvcrt dependency
 PASS Windows x64 COFF DLL exports (CreatePlugin, DestroyPlugin, PluginSDK_AttachHost, PluginSDK_BindImGui, PluginSDK_GetInfo)
 PASS Windows x64 Checks.cpp compilation clean
-PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.4.0
+PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.5.0
 PASS Grid builds 2x2 coarse & visited grids
 PASS Long path uses 2x2 coarse A*
 PASS 2x2 coarse A* detours wall rapidly
@@ -110,7 +110,7 @@ PASS DrawSettings + DrawUI render cleanly with Mouse 4 binding & Auto-Interact c
 
 SUMMARY: 30 passed, 0 failed
 
-PASS 2.3.0 defaults: continuousCast=ON, kiteAlwaysStrafe=ON, entangleLead=ON, showRanges=ON
+PASS Defaults: continuousCast=ON, kiteAlwaysStrafe=OFF (no unnecessary strafe), entangleLead=ON, showRanges=ON
 PASS Toggle-to-run enabled cleanly
 PASS Strict priority: Unique (dist 50) focused over Rare (40), Magic (25), and Normal (12)
 PASS Strict priority: Rare (dist 40) focused over Magic (25) and Normal (12)
@@ -130,8 +130,8 @@ PASS DrawSettings renders cleanly with all 2.3.0 controls
 
 SUMMARY: 17 passed, 0 failed
 
-PASS PluginSDK_GetInfo version is 2.4.0
-PASS 2.4.0 defaults: lootYieldEnabled=true, lootRange=40, lootWaitMs=650, interactRange=35
+PASS PluginSDK_GetInfo version is 2.5.0
+PASS Defaults: lootYieldEnabled=true, lootRange=40, lootWaitMs=650, interactRange=45
 PASS Toggle-to-run enabled cleanly
 PASS Rare Supplies deep inside unwalkable wagon is detected via clearInteractLine, snapped to walkable edge, and clicked
 PASS Rare Supplies >22c away approaches walkable floor edge with WASD before clicking
@@ -151,4 +151,27 @@ PASS Walker.ini persists lootYieldEnabled, lootRange, and lootWaitMs
 PASS DrawSettings and DrawUI render cleanly with LOOTING HUD state and Loot range ring
 
 SUMMARY: 19 passed, 0 failed
+
+PASS PluginSDK_GetInfo version is 2.5.0
+PASS 2.5.0 defaults: kiteAlwaysStrafe=OFF, secondaryRareBossOnly=ON, interactScreenRare=ON, interactRange=45
+PASS Toggle-to-run enabled cleanly
+PASS No unnecessary strafing at safe range: stands steady while holding Entangle ('Q')
+PASS Kites smoothly away when enemy enters kiteRange while still holding Primary ('Q')
+PASS Thrashing Vines (secondary) is NEVER cast on White (Normal) enemies
+PASS Thrashing Vines (secondary) is NEVER cast on Magic enemies
+PASS Thrashing Vines casts EXACTLY ONCE on a Rare enemy (zero spam over 3.0s)
+PASS Thrashing Vines casts EXACTLY ONCE on a Unique / Boss enemy
+PASS Anti-backtrack frontier picks large unexplored region AHEAD instead of U-turning to tiny sliver behind
+PASS Focuses high-density unexplored mob pack ahead instead of backtracking to lone stray mob
+PASS Boss Checkpoint Lock: reaching Boss Checkpoint routes directly to fight Boss instead of exploring
+PASS After Boss is defeated, boss lock releases and exploration resumes cleanly
+PASS interactRange supports values beyond 60 cells (up to 150)
+PASS On-screen Rare Supplies at 78c (> 35c interactRange) is detected and walked toward automatically
+PASS Progress-aware approach walks across screen (>2.5s) without falsely blacklisting Rare Supplies
+PASS On-screen override skips distant normal Pots (only chases Magic/Rare Chests, Supplies & Shrines)
+PASS On-screen Rare Chest behind a pillar uses A* to route cleanly around the obstacle
+PASS Walker.ini persists secondaryRareBossOnly, interactScreenRare, interactRange (135), and kiteAlwaysStrafe
+PASS DrawSettings renders cleanly with all 2.5.0 controls
+
+SUMMARY: 20 passed, 0 failed
 

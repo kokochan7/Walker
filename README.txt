@@ -1,4 +1,30 @@
-Walker 2.4.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 2.5.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 2.5.0
+- Eliminated Unnecessary Strafing:
+  * "Keep strafing/orbiting in combat (even at safe range)" now defaults to OFF.
+    Walker stays steady while casting Entangle at safe range and only moves/kites
+    when an enemy enters your Kite Range or you need to step out of a Ground Effect.
+- Anti-Backtracking Exploration & High-Density Mob Targeting:
+  * Expanded visited reveal radius from 44 to 62 cells to match PoE2 screen reveal,
+    added forward travel-heading momentum and 3x3 unexplored region sizing so Walker
+    sweeps forward instead of U-turning back into already-cleared rooms.
+  * Detects high-density monster packs (3+ grouped mobs or Rare+pack) and prioritizes
+    dense packs in unexplored areas over isolated stragglers.
+- Boss Checkpoint Lock:
+  * Once Walker reaches the Boss Checkpoint (or enters the Boss Arena), it locks onto
+    fighting the map Boss immediately rather than wandering off to continue exploring
+    (and releases automatically once the boss is defeated so loot & clear continue).
+- Smart Secondary Skill (Thrashing Vines — Once per Rare/Boss Only):
+  * New "Cast second spell once on Rare / Boss only" toggle (ON by default): never
+    wastes or spams Thrashing Vines on white/magic enemies, casting it strictly once
+    per Rare / Unique / Boss target.
+- Expanded Interact Range (up to 150 cells) & On-Screen Rare Chest/Supplies Detection:
+  * Raised max Interact range slider from 60 to 150 cells (default 45 cells).
+  * New "Always open on-screen Magic/Rare Chests, Supplies & Shrines" option (ON by
+    default): spots visible Magic/Rare Chests, Rare Supplies, and Shrines anywhere on
+    screen (up to 150 cells), routes cleanly around pillars/corners via A* (while still
+    skipping sealed walls), and uses progress-aware approach tracking.
 
 What's new in 2.4.0
 - Fixed Unwalkable-Prop Detection (Rare Supplies, Chests inside Wagons/Crates):
@@ -106,7 +132,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.4.0 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.5.0 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

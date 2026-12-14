@@ -1,0 +1,25 @@
+name: Publish Walker 2.5.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-2.5.0.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo '18b1305f516ad0ba3bd798c02eb1c746ae4e2b6d53c0a5ee660fe80f0b6df284  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo 'cd711d8ce7f4e3fb44036b54cf59bbad2b6508bc431732657c8af966572ae4b2  Walker.dll' | sha256sum -c -
+          gh release create v2.5.0 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 2.5.0' --notes 'Walker 2.5.0 eliminates unnecessary combat strafing at safe range (kiteAlwaysStrafe now defaults OFF; still kites smoothly when enemies enter Kite Range or on Ground Effects), dramatically reduces backtracking with 62-cell visited reveal + forward travel-heading momentum + 3x3 unexplored region sizing + high-density monster pack targeting, adds a sticky Boss Checkpoint Lock that engages the map Boss immediately upon reaching the checkpoint or arena, restricts the secondary skill (e.g. Thrashing Vines) to cast strictly once per Rare / Unique / Boss enemy (never on white/magic mobs), and expands max Interact range to 150 cells with automatic on-screen Magic/Rare Chest, Supplies & Shrine detection (A*-routed around pillars, skipping sealed walls, with progress-aware approach tracking). Close POEFixer and update via Plugins -> Plugin Manager / Add from GitHub, or extract Walker.zip beside Fixer.exe. Confirm WALKER 2.5.0 in Settings.'

@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.4.0";
+static constexpr char version[]="2.5.0";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -437,11 +437,40 @@ struct Walker final : PluginV6 {
     bool armed=true,toggledOn=false,prevRunDown=false,released=true;
     bool second=false,live=false,runningNow=false;
     U64 nextCastAt=0,nextSecondaryAt=0,nextMoveAt=0,nextDodgeAt=0,lastDodgeAt=0;
-    U64 nextInteractAt=0,interactApproachAt=0;
+    U64 nextInteractAt=0,interactApproachAt=0,interactStartAt=0;
     U64 lastLogicTick=0,progressAt=0,stamp=0,stampAt=0,settingsUntil=0;
-    Cell anchor{};
+    Cell anchor{},interactAnchor{};
     unsigned interactApproachId=0;
+    int lastNavGoalKind=GoalNone;
+    static constexpr int kMaxSecTargets=32;
+    unsigned secondaryCastIds[kMaxSecTargets]={};
+    int secondaryCastHead=0;
     unsigned stallCount=0,dodgeCount=0,interactCount=0;
+
+    void clearSecondaryHistory(){
+        for(int i=0;i<kMaxSecTargets;++i)secondaryCastIds[i]=0;
+        secondaryCastHead=0;
+    }
+    bool hasSecondaryCastOn(unsigned id)const{
+        if(!id)return false;
+        for(int i=0;i<kMaxSecTargets;++i)if(secondaryCastIds[i]==id)return true;
+        return false;
+    }
+    void markSecondaryCastOn(unsigned id){
+        if(!id||hasSecondaryCastOn(id))return;
+        secondaryCastIds[secondaryCastHead]=id;
+        secondaryCastHead=(secondaryCastHead+1)%kMaxSecTargets;
+    }
+    bool canCastSecondaryOnTarget(U64 now)const{
+        if(cfg.secondary<=0)return false;
+        if(!b.isSkillSlotReady(cfg.secondarySlot))return false;
+        if(now<nextSecondaryAt)return false;
+        if(cfg.secondaryRareBossOnly){
+            if(b.aimTier>1)return false; // Only Rare (1) or Unique/Boss (0) — never white/magic!
+            if(!b.aimId||hasSecondaryCastOn(b.aimId))return false; // Cast once per target!
+        }
+        return true;
+    }
 
     const char* GetName()const override {return "Walker";}
 
@@ -464,6 +493,7 @@ struct Walker final : PluginV6 {
         b.lootWaitMs=cfg.lootWaitMs;
         b.interactEnabled=cfg.interactEnabled;
         b.interactRange=cfg.interactRange;
+        b.interactScreenRare=cfg.interactScreenRare;
         b.interactShrines=cfg.interactShrines;
         b.interactChests=cfg.interactChests;
         b.interactPots=cfg.interactPots;
@@ -473,7 +503,8 @@ struct Walker final : PluginV6 {
     void disarm(const char* why=nullptr){
         input.releaseAll();
         armed=false;toggledOn=false;runningNow=false;second=false;progressAt=0;
-        interactApproachId=0;interactApproachAt=0;
+        interactApproachId=0;interactApproachAt=0;interactStartAt=0;
+        clearSecondaryHistory();
         nextCastAt=nextSecondaryAt=nextMoveAt=nextInteractAt=0;
         holdReason=why;
     }
@@ -482,13 +513,14 @@ struct Walker final : PluginV6 {
         input.releaseAll();
         runningNow=false;
         progressAt=0;
-        interactApproachId=0;interactApproachAt=0;
+        interactApproachId=0;interactApproachAt=0;interactStartAt=0;
         holdReason=why;
     }
 
     void reload(){
         input.releaseAll();
         b.reset();
+        clearSecondaryHistory();
         syncLogicConfig();
         b.targets.load(dir);
         b.status=b.targets.altRadarLoaded?"Ready (AltRadar rules loaded)":"Ready (built-in & SDK room rules)";
@@ -528,11 +560,12 @@ struct Walker final : PluginV6 {
         armed=true;toggledOn=false;prevRunDown=false;released=true;runningNow=false;
         live=true;lastLogicTick=stamp=stampAt=nextDodgeAt=lastDodgeAt=0;
         nextCastAt=nextSecondaryAt=nextMoveAt=0;
-        nextInteractAt=interactApproachAt=0;interactApproachId=0;
+        nextInteractAt=interactApproachAt=interactStartAt=0;interactApproachId=0;
+        clearSecondaryHistory();
         detachedFlag=0;stallCount=dodgeCount=interactCount=0;
         subscribeEvents();
         reload();
-        b.logInfo("Walker 2.4.0 enabled");
+        b.logInfo("Walker 2.5.0 enabled");
     }
 
     void OnDisable()override{
@@ -696,6 +729,9 @@ struct Walker final : PluginV6 {
         const char* slotItems="Auto / None\0Slot 0\0Slot 1\0Slot 2\0Slot 3\0Slot 4\0Slot 5\0Slot 6\0Slot 7\0Slot 8\0Slot 9\0Slot 10\0Slot 11\0Slot 12\0";
         changed|=ImGui::Combo("Primary spell###primary",&cfg.primary,keys);
         changed|=ImGui::Combo("Second spell###secondary",&cfg.secondary,optKeys);
+        if(cfg.secondary>0){
+            changed|=ImGui::Checkbox("Cast second spell once on Rare / Unique / Boss only (e.g. Thrashing Vines)###secRare",&cfg.secondaryRareBossOnly);
+        }
         if(cfg.inputMode==MoveClickToMove){
             changed|=ImGui::Combo("Move only###move",&cfg.move,keys);
         }else{
@@ -718,10 +754,10 @@ struct Walker final : PluginV6 {
         beginCard("##walkerEvasion");
         ImGui::TextColored({.38f,.91f,.75f,1},"Kiting, Entangle, Ground Effects & Dodge Roll");
         ImGui::Separator();
-        changed|=ImGui::Checkbox("Kite enemies while casting (create distance)###kite",&cfg.kiteEnabled);
+        changed|=ImGui::Checkbox("Kite enemies while casting (create distance when close)###kite",&cfg.kiteEnabled);
         if(cfg.kiteEnabled){
             changed|=ImGui::SliderInt("Kiting spacing###kiteRange",&cfg.kiteRange,12,70,"%d cells");
-            changed|=ImGui::Checkbox("Keep strafing/orbiting in combat (never stop to cast)###alwaysStrafe",&cfg.kiteAlwaysStrafe);
+            changed|=ImGui::Checkbox("Keep strafing/orbiting in combat (even at safe range)###alwaysStrafe",&cfg.kiteAlwaysStrafe);
         }
         if(cfg.inputMode==MoveWasd){
             changed|=ImGui::Checkbox("Continuous cast while moving (Hold skill + WASD - best for Entangle)###contCast",&cfg.continuousCast);
@@ -746,7 +782,7 @@ struct Walker final : PluginV6 {
         ImGui::Separator();
         changed|=ImGui::Checkbox("Yield highest priority to Pick My Loot / auto-looting###lootYield",&cfg.lootYieldEnabled);
         if(cfg.lootYieldEnabled){
-            changed|=ImGui::SliderInt("Loot detection range###lootRange",&cfg.lootRange,15,60,"%d cells");
+            changed|=ImGui::SliderInt("Loot detection range###lootRange",&cfg.lootRange,15,80,"%d cells");
             changed|=ImGui::SliderInt("Loot pickup wait window###lootWait",&cfg.lootWaitMs,200,2500,"%d ms");
             ImGui::TextDisabled("Auto-extends on each pickup; ignores untouched items once window expires.");
         }
@@ -759,7 +795,8 @@ struct Walker final : PluginV6 {
         ImGui::Separator();
         changed|=ImGui::Checkbox("Auto-interact with nearby objects when in range###interactOn",&cfg.interactEnabled);
         if(cfg.interactEnabled){
-            changed|=ImGui::SliderInt("Interact range###interactRange",&cfg.interactRange,10,60,"%d cells");
+            changed|=ImGui::SliderInt("Interact range###interactRange",&cfg.interactRange,10,150,"%d cells");
+            changed|=ImGui::Checkbox("Always open on-screen Magic/Rare Chests, Supplies & Shrines###intScreenRare",&cfg.interactScreenRare);
             changed|=ImGui::Checkbox("Shrines###intShrine",&cfg.interactShrines);
             ImGui::SameLine(0.f,16.f);
             changed|=ImGui::Checkbox("Chests, Strongboxes & Supplies###intChest",&cfg.interactChests);
@@ -799,7 +836,7 @@ struct Walker final : PluginV6 {
             input.releaseAll();
             changed=true;
         }
-        const char* modes="Auto (Explore -> Monsters -> Boss)\0Boss Rush Only\0Clear Monsters & Explore\0Combat Assist Only\0";
+        const char* modes="Auto (Explore & Packs -> Boss, locks Boss at checkpoint)\0Boss Rush Only\0Clear Monsters & Explore\0Combat Assist Only\0";
         changed|=ImGui::Combo("Navigation mode###navMode",&cfg.navMode,modes);
         if(cfg.inputMode==MoveClickToMove){
             changed|=ImGui::Checkbox("Smooth continuous move-key hold###holdMove",&cfg.holdToMove);
@@ -838,9 +875,9 @@ struct Walker final : PluginV6 {
                 cfg.inputMode==MoveWasd?"WASD":"Click-to-Move",
                 input.heldWasdMask?InputDriver::wasdLabel(input.heldWasdMask):"-",
                 castCh,input.sentCount,dodgeCount,interactCount,stallCount);
-            ImGui::Text("Priority: loot=%d (picked=%u, yield=%s)  nearbyInt=%d  focus=%s  lead=%s",
+            ImGui::Text("Priority: loot=%d (picked=%u, yield=%s)  nearbyInt=%d  focus=%s  bossLock=%s  densePack=%d",
                 b.nearbyLootCount,b.lootPickedCount,b.lootWaitActive?"YES":"no",
-                b.nInteract,b.intent==1?tierTxt:"-",b.aimLeadApplied?"ON":"off");
+                b.nInteract,b.intent==1?tierTxt:"-",b.bossCheckpointReached?"YES":"no",b.densePackCount);
             ImGui::Text("Evasion: hazards=%d (inHazard=%s)  kite=%s  threat=%s  burst=%d%%",
                 b.nHazard,b.inHazard?"YES":"no",
                 b.needKite?"RETREAT":(b.combatStrafe?"STRAFE":"no"),
@@ -890,13 +927,19 @@ struct Walker final : PluginV6 {
         }
     }
 
-    int chooseCastKey(){
+    int chooseCastKey(U64 now,bool& isSecondaryOut){
+        isSecondaryOut=false;
         bool pReady=b.isSkillSlotReady(cfg.primarySlot);
-        bool sEnabled=cfg.secondary>0;
-        bool sReady=sEnabled&&b.isSkillSlotReady(cfg.secondarySlot);
-        if(sEnabled&&second&&sReady)return 'A'+cfg.secondary-1;
+        bool sCan=canCastSecondaryOnTarget(now);
+        if(sCan&&(cfg.secondaryRareBossOnly||second)){
+            isSecondaryOut=true;
+            return 'A'+cfg.secondary-1;
+        }
         if(pReady)return 'A'+cfg.primary;
-        if(sReady)return 'A'+cfg.secondary-1;
+        if(sCan){
+            isSecondaryOut=true;
+            return 'A'+cfg.secondary-1;
+        }
         return 0;
     }
 
@@ -909,6 +952,7 @@ struct Walker final : PluginV6 {
             toggledOn=false;
             input.releaseAll();
             b.reset();
+            clearSecondaryHistory();
             holdReason="Game detached";
             return;
         }
@@ -925,8 +969,9 @@ struct Walker final : PluginV6 {
         if(b.inMap&&(b.areaDirty||b.zone!=b.snap.area_change_counter)){
             input.releaseAll();
             b.reset();
+            clearSecondaryHistory();
             progressAt=0;
-            interactApproachId=0;interactApproachAt=0;
+            interactApproachId=0;interactApproachAt=0;interactStartAt=0;
         }
 
         bool runDown=keyDown(bind.run);
@@ -949,7 +994,7 @@ struct Walker final : PluginV6 {
                     input.releaseAll();
                     second=false;
                     progressAt=0;
-                    interactApproachId=0;interactApproachAt=0;
+                    interactApproachId=0;interactApproachAt=0;interactStartAt=0;
                 }
             }
             prevRunDown=runDown;
@@ -959,7 +1004,7 @@ struct Walker final : PluginV6 {
                 released=true;
                 second=false;
                 progressAt=0;
-                interactApproachId=0;interactApproachAt=0;
+                interactApproachId=0;interactApproachAt=0;interactStartAt=0;
                 input.releaseCast();
                 input.releaseMove();
             }
@@ -1054,7 +1099,7 @@ struct Walker final : PluginV6 {
             input.releaseCast();
             input.releaseMove();
             progressAt=0;
-            interactApproachId=0;interactApproachAt=0;
+            interactApproachId=0;interactApproachAt=0;interactStartAt=0;
             return;
         }
 
@@ -1063,9 +1108,10 @@ struct Walker final : PluginV6 {
             input.releaseCast();
             progressAt=0;
             const int clickDistSq=Logic::kInteractClickDist*Logic::kInteractClickDist;
-            if(b.interactDistSq<=clickDistSq){
+            if(b.interactDistSq<=clickDistSq&&!b.interactNeedsRoute){
                 interactApproachId=0;
                 interactApproachAt=0;
+                interactStartAt=0;
                 if(now>=nextInteractAt&&!input.pulsedKey&&!input.pulsedMouseBtn){
                     if(input.interactAt(b.snap,b.aimX,b.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
                         b.recordInteractAttempt(b.interactId,now);
@@ -1078,16 +1124,27 @@ struct Walker final : PluginV6 {
                 return;
             }
 
-            // Step closer toward the walkable edge beside the prop (with 2.0s anti-stuck timeout).
+            // Progress-aware approach toward walkable edge / A* route waypoint:
+            // allows walking across the screen (up to 150c) to open a Rare Chest/Supplies while
+            // still blacklisting in 2.0s if stuck with no movement progress (or >8s total).
             if(interactApproachId!=b.interactId){
                 interactApproachId=b.interactId;
+                interactAnchor=b.player;
                 interactApproachAt=now;
-            }else if(now-interactApproachAt>=2000){
-                input.releaseMove();
-                b.ignoreInteract(b.interactId,now,60000);
-                interactApproachId=0;
-                interactApproachAt=0;
-                return;
+                interactStartAt=now;
+            }else{
+                if(dist(interactAnchor,b.player)>6*6){
+                    interactAnchor=b.player;
+                    interactApproachAt=now;
+                }
+                if(now-interactApproachAt>=2000||now-interactStartAt>=8000){
+                    input.releaseMove();
+                    b.ignoreInteract(b.interactId,now,60000);
+                    interactApproachId=0;
+                    interactApproachAt=0;
+                    interactStartAt=0;
+                    return;
+                }
             }
 
             float moveX=b.hasInteractApproachScreen?b.interactApproachX:b.aimX;
@@ -1105,8 +1162,9 @@ struct Walker final : PluginV6 {
         }
         interactApproachId=0;
         interactApproachAt=0;
+        interactStartAt=0;
 
-        // --- Priority 3a: Walker Combat (Simultaneous Move & Cast, Entangle-optimized) ---
+        // --- Priority 3a: Walker Combat (Simultaneous Move & Cast, Entangle + Rare/Boss Thrashing Vines) ---
         if(b.intent==1){
             progressAt=0;
             bool shouldEvadeOrKite=(b.inHazard||b.needKite||b.combatStrafe)&&b.hasKiteAim;
@@ -1120,16 +1178,16 @@ struct Walker final : PluginV6 {
 
                 if(cfg.continuousCast){
                     if(input.pulsedKey)return;
-                    bool sEnabled=cfg.secondary>0;
-                    bool sReady=sEnabled&&b.isSkillSlotReady(cfg.secondarySlot);
-                    if(sReady&&now>=nextSecondaryAt){
+                    if(canCastSecondaryOnTarget(now)){
                         if(input.castSkill(b.snap,b.aimX,b.aimY,'A'+cfg.secondary-1,cfg.castHoldMs,now,true)){
-                            nextSecondaryAt=now+(U64)high(cfg.delay*3,1200);
+                            markSecondaryCastOn(b.aimId);
+                            nextSecondaryAt=now+(cfg.secondaryRareBossOnly?600ULL:(U64)high(cfg.delay*3,1200));
                         }
                         return;
                     }
                     bool pReady=b.isSkillSlotReady(cfg.primarySlot);
-                    int holdKey=pReady?('A'+cfg.primary):(sReady?('A'+cfg.secondary-1):0);
+                    bool sFallback=(!cfg.secondaryRareBossOnly&&cfg.secondary>0&&b.isSkillSlotReady(cfg.secondarySlot));
+                    int holdKey=pReady?('A'+cfg.primary):(sFallback?('A'+cfg.secondary-1):0);
                     if(holdKey){
                         input.holdCastAt(b.snap,b.aimX,b.aimY,holdKey,now);
                     }else{
@@ -1141,10 +1199,15 @@ struct Walker final : PluginV6 {
                 input.releaseCast();
                 if(now<nextCastAt)return;
                 if(cfg.waitForCast&&b.playerUsingAbility&&now<nextCastAt+250)return;
-                int castKey=chooseCastKey();
+                bool isSec=false;
+                int castKey=chooseCastKey(now,isSec);
                 if(!castKey)return;
                 if(input.castSkill(b.snap,b.aimX,b.aimY,castKey,cfg.castHoldMs,now,shouldEvadeOrKite)){
-                    if(cfg.secondary>0)second=!second;
+                    if(isSec){
+                        markSecondaryCastOn(b.aimId);
+                        nextSecondaryAt=now+(cfg.secondaryRareBossOnly?600ULL:(U64)high(cfg.delay*3,1200));
+                    }
+                    if(cfg.secondary>0&&!cfg.secondaryRareBossOnly)second=!second;
                     nextCastAt=now+(U64)cfg.delay;
                 }
                 return;
@@ -1153,9 +1216,14 @@ struct Walker final : PluginV6 {
             // Click-to-Move mode: cast when ready, stutter-step kite to safe point between casts!
             input.releaseCast();
             if(now>=nextCastAt&&!(cfg.waitForCast&&b.playerUsingAbility&&now<nextCastAt+250)){
-                int castKey=chooseCastKey();
+                bool isSec=false;
+                int castKey=chooseCastKey(now,isSec);
                 if(castKey&&input.castSkill(b.snap,b.aimX,b.aimY,castKey,cfg.castHoldMs,now,false)){
-                    if(cfg.secondary>0)second=!second;
+                    if(isSec){
+                        markSecondaryCastOn(b.aimId);
+                        nextSecondaryAt=now+(cfg.secondaryRareBossOnly?600ULL:(U64)high(cfg.delay*3,1200));
+                    }
+                    if(cfg.secondary>0&&!cfg.secondaryRareBossOnly)second=!second;
                     nextCastAt=now+(U64)cfg.delay;
                     return;
                 }
@@ -1177,8 +1245,8 @@ struct Walker final : PluginV6 {
         // --- Priority 3b: Walker Navigation & Ground Effect Evasion ---
         if(b.intent==2){
             U64 stallLimit=(cfg.inputMode==MoveWasd)?1400:1800;
-            if(!progressAt||dist(anchor,b.player)>7*7){
-                anchor=b.player;progressAt=now;
+            if(!progressAt||b.goalKind!=lastNavGoalKind||dist(anchor,b.player)>7*7){
+                anchor=b.player;progressAt=now;lastNavGoalKind=b.goalKind;
             }else if(now-progressAt>=stallLimit){
                 ++stallCount;
                 input.releaseMove();
@@ -1251,7 +1319,7 @@ EXPORT const PluginInfoAbi* PluginSDK_GetInfo(){
         "Walker",
         version,
         "kokochan7",
-        "SDK v6 WASD move+cast assistant: Pick My Loot priority, Supplies/Chests/Shrines, Entangle kiting & range rings."
+        "SDK v6 WASD assistant: Pick My Loot priority, on-screen Rare Supplies/Chests, anti-backtrack & boss lock, Entangle+Vines."
     };
     return &info;
 }

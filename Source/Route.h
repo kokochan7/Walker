@@ -103,7 +103,7 @@ struct Grid{
         if(!visited){vw=vh=0;}
     }
 
-    void markVisited(Cell p,int radiusCells=44){
+    void markVisited(Cell p,int radiusCells=62){
         if(!visited)return;
         int cr=high(1,(radiusCells+15)/16);
         int cx0=high(0,p.x/16-cr),cx1=low(vw-1,p.x/16+cr);
@@ -133,21 +133,54 @@ struct Grid{
         return cx>=0&&cx<vw&&cy>=0&&cy<vh&&visited[cy*vw+cx]!=0;
     }
 
-    // Find nearest unvisited walkable chunk for exploration fallback.
-    bool findFrontier(Cell player,Cell& out)const{
+    // Find best unvisited walkable frontier chunk while minimizing backtracking:
+    // prefers large unexplored regions (more unvisited neighbor chunks) and chunks ahead of the
+    // player's current travel heading rather than U-turning for tiny 1-chunk slivers behind them.
+    bool findFrontier(Cell player,Cell& out,float headX=0.f,float headY=0.f)const{
         if(!visited||!data)return false;
-        int bestD=0x3fffffff;
+        float bestScore=1e18f;
         Cell best{};
         bool found=false;
         int px=player.x/16,py=player.y/16;
+        float hLen=sqrtf(headX*headX+headY*headY);
+        bool hasHeading=(hLen>0.25f);
+        float hnx=hasHeading?(headX/hLen):0.f;
+        float hny=hasHeading?(headY/hLen):0.f;
+
         for(int cy=0;cy<vh;++cy){
             for(int cx=0;cx<vw;++cx){
                 if(visited[cy*vw+cx]!=0)continue;
-                int d2=sq(cx-px)+sq(cy-py);
-                if(d2<4||d2>=bestD)continue; // skip chunks too close (<32 cells) or farther than current best
+                int dcx=cx-px,dcy=cy-py;
+                int d2=sq(dcx)+sq(dcy);
+                if(d2<4)continue; // skip chunks already inside immediate reveal radius
+                float dChunk=sqrtf((float)d2);
+                // Quick lower-bound prune before checking chunk walkability
+                if(found&&dChunk*0.42f>=bestScore)continue;
+
+                // Count unvisited neighbor chunks in 3x3 ring (large open frontier vs isolated 1-chunk sliver)
+                int unvisNbr=0;
+                for(int ny=high(0,cy-1);ny<=low(vh-1,cy+1);++ny){
+                    for(int nx=high(0,cx-1);nx<=low(vw-1,cx+1);++nx){
+                        if((nx!=cx||ny!=cy)&&visited[ny*vw+nx]==0)++unvisNbr;
+                    }
+                }
+
+                // Prefer real unexplored regions over tiny 1-chunk corner slivers, and prefer moving forward
+                float score=dChunk;
+                if(unvisNbr>=5)score*=0.62f;
+                else if(unvisNbr>=3)score*=0.78f;
+                else if(unvisNbr==0)score*=1.75f; // isolated edge sliver: only visit last!
+
+                if(hasHeading){
+                    float dot=((float)dcx*hnx+(float)dcy*hny)/dChunk; // -1 (behind) .. +1 (ahead)
+                    // Strong preference for continuing forward, penalty for U-turning back into explored space
+                    score*=(1.0f-0.32f*dot);
+                }
+
+                if(score>=bestScore)continue;
                 Cell c{low(w-1,cx*16+8),low(h-1,cy*16+8)};
                 if(walk(c)||snapChunk(cx*16,cy*16,c)){
-                    bestD=d2;best=c;found=true;
+                    bestScore=score;best=c;found=true;
                 }
             }
         }
