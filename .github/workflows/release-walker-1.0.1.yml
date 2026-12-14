@@ -1,0 +1,25 @@
+name: Publish Walker 1.0.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-1.0.1.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > Walker.zip
+          echo '45518b7e755a1160efa944f4812931d2d84ec8f0363b1c71c564ccab2dc4eb39  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo '8cc1b1033b01781edf74cf870982a15d27788e41ac793574bb8a9dc621360893  Walker.dll' | sha256sum -c -
+          gh release create v1.0.1 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 1.0.1' --notes 'PoeFixer SDK v6 plugin. Use https://github.com/kokochan7/Walker in Add from GitHub. For manual installation, extract Walker.zip beside Fixer.exe. Requires AltRadar. Start in preview. Offline checks passed. Live gameplay has not been tested.'
