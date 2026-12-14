@@ -1,0 +1,24 @@
+PASS config path supplied
+PASS read all 86 enabled boss definitions
+PASS wildcard target
+PASS area-specific rule
+PASS map matching, native grid and handle release
+PASS walk toward boss
+PASS grid conversion fallback
+PASS prioritize closest eligible enemy
+PASS skip allies, hidden, sleeping and dead
+PASS pause guard
+PASS death guard
+PASS foreground guard
+PASS campaign and area-change reset
+PASS conflicting tiles stop movement
+PASS endgame checkpoint fallback
+PASS arrival stops walking
+PASS unknown destination stops movement
+PASS packed grid even and odd cells
+PASS A* detour and clear next waypoint
+PASS blocked destination
+PASS DLL metadata
+PASS native factory and virtual dispatch
+PASS plugin settings rendered in ImGui host
+PASS native shutdown
