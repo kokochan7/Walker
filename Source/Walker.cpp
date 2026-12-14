@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.0.1";
+static constexpr char version[]="2.1.0";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -22,10 +22,10 @@ static inline bool keyDown(int k){return k>0&&(GetAsyncKeyState(k)&0x8000)!=0;}
 
 // Temporary user-input blockers (mouse clicks, modifiers, chat/menu keys).
 // Never permanently disarms Walker — simply pauses synthetic input until released.
-static inline bool userInputBusy(const Hotkeys& bind){
+static inline bool userInputBusy(const Hotkeys& bind,int dodgeKey){
     static const int kBlock[]={0x1b,0x0d,0x09,0x11,0x12,0x5b,0x5c,0x01,0x02};
     for(int k:kBlock){
-        if(k!=bind.run&&keyDown(k))return true;
+        if(k!=bind.run&&k!=dodgeKey&&keyDown(k))return true;
     }
     return false;
 }
@@ -39,10 +39,10 @@ static inline bool focused(const SnapshotAbi& s){
     return GetWindowThreadProcessId(fg,&pid)&&pid==s.process_id;
 }
 
-// Non-blocking, DPI-safe Win32 SendInput driver supporting BOTH:
-//   - WASD 8-way keyboard movement (with delta-diff key updates & angular hysteresis)
-//   - Click-to-Move cursor + Move-only key hold/tap
-// All key events include real hardware scan codes (MapVirtualKeyW) and guaranteed release.
+// Non-blocking, DPI-safe Win32 SendInput driver supporting:
+//   - WASD 8-way keyboard movement + simultaneous WASD kiting while casting
+//   - Click-to-Move cursor + Move-only key hold/tap + stutter-step kiting
+//   - Directional Dodge Roll (Space / custom key) with hardware scan codes
 struct InputDriver {
     static constexpr unsigned char kWasdW=0x01;
     static constexpr unsigned char kWasdS=0x02;
@@ -85,13 +85,12 @@ struct InputDriver {
         }
     }
 
-    // Compute 8-way WASD bitmask from screen-space vector (dx, dy) = (waypoint - player).
+    // Compute 8-way WASD bitmask from screen-space vector (dx, dy) = (target - player).
     // Uses angular hysteresis around tan(22.5 deg) ~= 0.4142 to prevent jitter on sector edges.
     static unsigned char computeWasdMask(float dx,float dy,unsigned char prevMask){
         float ax=fabsf(dx),ay=fabsf(dy);
         if(ax<8.f&&ay<8.f)return 0;
         bool wasDiag=((prevMask&(kWasdW|kWasdS))!=0)&&((prevMask&(kWasdA|kWasdD))!=0);
-        // Wider band to stay in current mode (cardinal vs diagonal) so transitions stay crisp.
         float ratio=wasDiag?0.35f:0.46f;
         unsigned char m=0;
         if(ay<ax*ratio){
@@ -110,7 +109,6 @@ struct InputDriver {
         static const int kVk[4]={'W','S','A','D'};
         RGInput batch[8]={};
         unsigned count=0;
-        // Release dropped keys first, then press newly active keys in one atomic SendInput batch.
         for(int i=0;i<4;++i){
             unsigned char bit=(unsigned char)(1u<<i);
             if((heldWasdMask&bit)&&!(newMask&bit)){
@@ -138,7 +136,6 @@ struct InputDriver {
             ++sentCount;
             return true;
         }
-        // Partial send safety: release everything to avoid a stuck directional key.
         for(int i=0;i<4;++i){
             if((heldWasdMask|newMask)&(1u<<i))sendKeyEvent(kVk[i],true);
         }
@@ -150,8 +147,8 @@ struct InputDriver {
         if(heldWasdMask)setWasdMask(0);
     }
 
-    bool walkWasd(float playerX,float playerY,float aimX,float aimY,U64 now){
-        if(pulsedKey)return true; // finish current cast pulse first
+    bool walkWasd(float playerX,float playerY,float aimX,float aimY,U64 now,bool allowDuringPulse=false){
+        if(pulsedKey&&!allowDuringPulse)return true;
         if(heldMoveKey){sendKeyEvent(heldMoveKey,true);heldMoveKey=0;}
         unsigned char desired=computeWasdMask(aimX-playerX,aimY-playerY,heldWasdMask);
         if(desired!=heldWasdMask&&(heldWasdMask==0||desired==0||now-lastWasdChangeAt>=25)){
@@ -166,11 +163,10 @@ struct InputDriver {
         if(!GetClientRect(s.game_window,&rect)||!ClientToScreen(s.game_window,&offset))return false;
         int cw=int(rect.r-rect.l),ch=int(rect.b-rect.t);
         if(cw<=0||ch<=0||s.screen_width<=0||s.screen_height<=0)return false;
-        // Scale proportionally when Windows DPI scaling or borderless sizing differs from snapshot size.
         float sx=aimX*(float(cw)/float(s.screen_width));
         float sy=aimY*(float(ch)/float(s.screen_height));
-        int vx=GetSystemMetrics(76),vy=GetSystemMetrics(77); // SM_X/YVIRTUALSCREEN
-        int vw=GetSystemMetrics(78),vh=GetSystemMetrics(79); // SM_CX/CYVIRTUALSCREEN
+        int vx=GetSystemMetrics(76),vy=GetSystemMetrics(77);
+        int vw=GetSystemMetrics(78),vh=GetSystemMetrics(79);
         if(vw<=1||vh<=1)return false;
         int px=int(offset.x)+int(sx+0.5f)-vx;
         int py=int(offset.y)+int(sy+0.5f)-vy;
@@ -200,22 +196,24 @@ struct InputDriver {
         releaseMove();
     }
 
-    // Cast a skill: move cursor + press key down with hardware scancode, release after holdMs.
-    bool castSkill(const SnapshotAbi& s,float aimX,float aimY,int key,int holdMs,U64 now){
-        releaseMove();
+    // Cast a skill: move cursor to target + press key down with hardware scancode.
+    // When keepWasd==true (WASD kiting), preserves held W/A/S/D keys so the character
+    // moves/kites smoothly while casting!
+    bool castSkill(const SnapshotAbi& s,float aimX,float aimY,int key,int holdMs,U64 now,bool keepWasd=false){
+        if(!keepWasd)releaseMove();
+        else if(heldMoveKey){sendKeyEvent(heldMoveKey,true);heldMoveKey=0;}
         if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
         long dx=0,dy=0;
         if(!toVirtualScreen(s,aimX,aimY,dx,dy))return false;
         RGInput batch[2]={};
-        batch[0].type=0; // INPUT_MOUSE
+        batch[0].type=0;
         batch[0].m.x=dx;batch[0].m.y=dy;
-        batch[0].m.flags=0xC001; // MOVE | VIRTUALDESK | ABSOLUTE
-        batch[1].type=1; // INPUT_KEYBOARD
+        batch[0].m.flags=0xC001;
+        batch[1].type=1;
         batch[1].k.key=(unsigned short)key;
         batch[1].k.scan=scanOf(key);
         batch[1].k.flags=0;
-        unsigned sent=SendInput(2,batch,sizeof(RGInput));
-        if(sent<2)return false;
+        if(SendInput(2,batch,sizeof(RGInput))<2)return false;
         pulsedKey=key;
         pulseReleaseAt=now+(U64)high(16,holdMs);
         lastMouseAt=now;
@@ -223,9 +221,43 @@ struct InputDriver {
         return true;
     }
 
+    // Directional Dodge Roll:
+    // - WASD mode: sets W/A/S/D toward safe escape direction, then taps dodgeKey (e.g. Space).
+    // - Click-to-Move mode: moves cursor to safe escape point, then taps dodgeKey.
+    bool dodgeRoll(const SnapshotAbi& s,int inputMode,float playerX,float playerY,
+                   float escapeX,float escapeY,int dodgeKey,U64 now){
+        if(dodgeKey<=0)return false;
+        if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
+        if(heldMoveKey){sendKeyEvent(heldMoveKey,true);heldMoveKey=0;}
+
+        if(inputMode==MoveWasd){
+            unsigned char dir=computeWasdMask(escapeX-playerX,escapeY-playerY,heldWasdMask);
+            if(dir)setWasdMask(dir);
+            if(!sendKeyEvent(dodgeKey,false))return false;
+            pulsedKey=dodgeKey;
+            pulseReleaseAt=now+45;
+            ++sentCount;
+            return true;
+        }
+
+        // Click-to-Move: aim cursor toward safe escape direction and tap Dodge Roll key.
+        releaseWasd();
+        long dx=0,dy=0;
+        if(!toVirtualScreen(s,escapeX,escapeY,dx,dy))return false;
+        RGInput batch[2]={};
+        batch[0].type=0;batch[0].m.x=dx;batch[0].m.y=dy;batch[0].m.flags=0xC001;
+        batch[1].type=1;batch[1].k.key=(unsigned short)dodgeKey;batch[1].k.scan=scanOf(dodgeKey);
+        if(SendInput(2,batch,sizeof(RGInput))<2)return false;
+        pulsedKey=dodgeKey;
+        pulseReleaseAt=now+45;
+        lastMouseAt=now;
+        ++sentCount;
+        return true;
+    }
+
     // Click-to-Move: continuously hold the Move key while steering cursor, or pulse-tap.
     bool walkTo(const SnapshotAbi& s,float aimX,float aimY,int moveKey,bool holdMode,int holdMs,U64 now){
-        if(pulsedKey)return true; // finish current cast pulse first
+        if(pulsedKey)return true;
         releaseWasd();
         long dx=0,dy=0;
         if(!toVirtualScreen(s,aimX,aimY,dx,dy))return false;
@@ -256,7 +288,6 @@ struct InputDriver {
             return true;
         }
 
-        // Interval tap mode (real hold duration).
         RGInput batch[2]={};
         batch[0].type=0;batch[0].m.x=dx;batch[0].m.y=dy;batch[0].m.flags=0xC001;
         batch[1].type=1;batch[1].k.key=(unsigned short)moveKey;batch[1].k.scan=scanOf(moveKey);
@@ -285,13 +316,18 @@ struct Walker final : PluginV6 {
     uint64_t detachEventTok=0;
     volatile int detachedFlag=0;
 
+    // capture: 0=none, 1=run key, 2=emergency stop, 3=dodge roll key
     int capture=0;
     const char* note=nullptr;
     const char* holdReason=nullptr;
-    bool armed=true,released=true,second=false,live=false,runningNow=false;
-    U64 nextCastAt=0,nextMoveAt=0,lastLogicTick=0,progressAt=0,stamp=0,stampAt=0,settingsUntil=0;
+
+    // Toggle-to-run & Hold-to-run state
+    bool armed=true,toggledOn=false,prevRunDown=false,released=true;
+    bool second=false,live=false,runningNow=false;
+    U64 nextCastAt=0,nextMoveAt=0,nextDodgeAt=0,lastDodgeAt=0;
+    U64 lastLogicTick=0,progressAt=0,stamp=0,stampAt=0,settingsUntil=0;
     Cell anchor{};
-    unsigned stallCount=0;
+    unsigned stallCount=0,dodgeCount=0;
 
     const char* GetName()const override {return "Walker";}
 
@@ -300,11 +336,18 @@ struct Walker final : PluginV6 {
         b.look=(cfg.inputMode==MoveWasd)?low(cfg.look,18):cfg.look;
         b.navMode=cfg.navMode;
         b.endgameOnly=cfg.endgameOnly;
+        b.kiteEnabled=cfg.kiteEnabled;
+        b.kiteRange=cfg.kiteRange;
+        b.avoidGroundEffects=cfg.avoidGroundEffects;
+        b.dodgeEnabled=cfg.dodgeEnabled;
+        b.dodgeDamagePct=cfg.dodgeDamagePct;
+        b.dodgeOnHazard=cfg.dodgeOnHazard;
+        b.dodgeOnThreat=cfg.dodgeOnThreat;
     }
 
     void disarm(const char* why=nullptr){
         input.releaseAll();
-        armed=false;runningNow=false;second=false;progressAt=0;
+        armed=false;toggledOn=false;runningNow=false;second=false;progressAt=0;
         nextCastAt=nextMoveAt=0;
         holdReason=why;
     }
@@ -355,11 +398,12 @@ struct Walker final : PluginV6 {
         cfg.load(dir);
         syncLogicConfig();
         capture=0;note=nullptr;holdReason=nullptr;
-        armed=true;released=true;runningNow=false;
-        live=true;lastLogicTick=stamp=stampAt=0;detachedFlag=0;stallCount=0;
+        armed=true;toggledOn=false;prevRunDown=false;released=true;runningNow=false;
+        live=true;lastLogicTick=stamp=stampAt=nextDodgeAt=lastDodgeAt=0;
+        detachedFlag=0;stallCount=dodgeCount=0;
         subscribeEvents();
         reload();
-        b.logInfo("Walker 2.0.1 enabled");
+        b.logInfo("Walker 2.1.0 enabled");
     }
 
     void OnDisable()override{
@@ -368,7 +412,7 @@ struct Walker final : PluginV6 {
         if(live)SaveSettings();
         b.reset();
         free(b.route);b.route=nullptr;
-        live=false;runningNow=false;
+        live=false;toggledOn=false;runningNow=false;
     }
 
     ~Walker()override{OnDisable();}
@@ -383,8 +427,9 @@ struct Walker final : PluginV6 {
     bool validKeys()const{
         int p='A'+cfg.primary;
         int s=cfg.secondary?'A'+cfg.secondary-1:0;
-        if(cfg.inputMode==MoveWasd)return bind.validWasd(p,s);
-        return bind.valid(p,s,'A'+cfg.move);
+        int d=cfg.dodgeEnabled?cfg.dodgeKey:0;
+        if(cfg.inputMode==MoveWasd)return bind.validWasd(p,s,d);
+        return bind.valid(p,s,'A'+cfg.move,d);
     }
 
     static void beginCard(const char* id){
@@ -405,12 +450,16 @@ struct Walker final : PluginV6 {
             int k=Hotkeys::pressed();
             if(k){
                 if(k>0){
-                    Hotkeys old=bind;
-                    if(capture==1)bind.run=k;else bind.halt=k;
+                    Hotkeys oldBind=bind;
+                    int oldDodge=cfg.dodgeKey;
+                    if(capture==1)bind.run=k;
+                    else if(capture==2)bind.halt=k;
+                    else if(capture==3)cfg.dodgeKey=k;
                     if(!validKeys()){
-                        bind=old;note="Key already used. Choose a different key.";
+                        bind=oldBind;cfg.dodgeKey=oldDodge;
+                        note="Key already used or conflicts with W/A/S/D. Choose another.";
                     }else{
-                        bind.save(dir);
+                        SaveSettings();
                         note="Hotkey updated and saved.";
                     }
                 }else note="Binding cancelled.";
@@ -418,15 +467,25 @@ struct Walker final : PluginV6 {
                 input.releaseAll();
             }
         }
-        char a[16],bkey[16];
-        if(ImGui::Button("Hold to run###btnRun")){input.releaseAll();capture=1;note=nullptr;}
+        char a[16],bkey[16],dkey[16];
+        if(ImGui::Button(cfg.toggleMode?"Toggle to run###btnRun":"Hold to run###btnRun")){
+            input.releaseAll();toggledOn=false;capture=1;note=nullptr;
+        }
         ImGui::SameLine();ImGui::TextUnformatted(capture==1?"Press key...":Hotkeys::label(bind.run,a));
-        ImGui::SameLine(0.f,18.f);
-        if(ImGui::Button("Emergency stop###btnStop")){input.releaseAll();capture=2;note=nullptr;}
+        ImGui::SameLine(0.f,16.f);
+        if(ImGui::Button("Emergency stop###btnStop")){
+            input.releaseAll();toggledOn=false;capture=2;note=nullptr;
+        }
         ImGui::SameLine();ImGui::TextUnformatted(capture==2?"Press key...":Hotkeys::label(bind.halt,bkey));
+        ImGui::SameLine(0.f,16.f);
+        if(ImGui::Button("Dodge Roll key###btnDodge")){
+            input.releaseAll();toggledOn=false;capture=3;note=nullptr;
+        }
+        ImGui::SameLine();ImGui::TextUnformatted(capture==3?"Press key...":Hotkeys::label(cfg.dodgeKey,dkey));
+
         if(ImGui::Button("Reset hotkeys###btnResetHk")){
-            input.releaseAll();capture=0;bind=Hotkeys{};bind.save(dir);
-            note="Default hotkeys (F8 / F10) restored.";
+            input.releaseAll();toggledOn=false;capture=0;bind=Hotkeys{};cfg.dodgeKey=0x20;SaveSettings();
+            note="Defaults restored (Run: F8, Stop: F10, Dodge: Space).";
         }
         ImGui::SameLine();
         if(ImGui::Button("Save settings###btnSave")){
@@ -434,7 +493,7 @@ struct Walker final : PluginV6 {
             note=!validKeys()?"Resolve duplicate bindings first.":
                 ((cfg.save(dir)&&bind.save(dir))?"Settings & hotkeys saved.":"Could not write INI files.");
         }
-        if(capture)ImGui::TextDisabled("F1-F12, A-Z, 0-9, Numpad, Space, `, CapsLock, or Mouse 3-5. Esc cancels.");
+        if(capture)ImGui::TextDisabled("F1-F12, A-Z, 0-9, Numpad, Space, Shift, `, CapsLock, or Mouse 3-5. Esc cancels.");
         else if(note)ImGui::TextColored({.38f,.91f,.75f,1},"%s",note);
     }
 
@@ -451,7 +510,7 @@ struct Walker final : PluginV6 {
                          holdReason?ImVec4(0.95f,0.72f,0.25f,1.f):
                          ImVec4(0.38f,0.86f,0.95f,1.f);
         ImGui::TextColored(stateCol,"  [%s]",
-            !armed?"DISARMED":runningNow?"RUNNING":holdReason?"HOLDING STILL":"READY");
+            !armed?"DISARMED":runningNow?"RUNNING":holdReason?"HOLDING STILL":(toggledOn?"TOGGLED ON":"STANDBY"));
 
         if(!b.h){ImGui::TextUnformatted("Incompatible host. POEFixer SDK v6 required.");return;}
         if(!live){ImGui::TextUnformatted("Enable the plugin first.");return;}
@@ -462,14 +521,25 @@ struct Walker final : PluginV6 {
         Hotkeys::label(bind.run,runLbl);
         Hotkeys::label(bind.halt,stopLbl);
         if(!validKeys()){
-            ImGui::TextColored({1,.45f,.35f,1},"Duplicate key binding detected — choose distinct keys below.");
+            ImGui::TextColored({1,.45f,.35f,1},"Key binding conflict detected (check W/A/S/D, skills, and Dodge Roll).");
         }else{
-            if(ImGui::Checkbox("Enable Walker (hold run key in game)###armed",&armed)){
+            if(ImGui::Checkbox("Enable Walker###armed",&armed)){
                 if(!armed)disarm("Disarmed in settings");
                 else holdReason=nullptr;
             }
+            if(cfg.toggleMode&&armed){
+                ImGui::SameLine(0.f,16.f);
+                if(ImGui::Button(toggledOn?"Stop running###btnToggleNow":"Start running###btnToggleNow")){
+                    toggledOn=!toggledOn;
+                    if(!toggledOn)input.releaseAll();
+                }
+            }
         }
-        ImGui::TextDisabled("Hold %s in game to run. Release to stop immediately. %s disarms.",runLbl,stopLbl);
+        if(cfg.toggleMode){
+            ImGui::TextDisabled("Press %s in game to toggle ON / OFF. %s disarms immediately.",runLbl,stopLbl);
+        }else{
+            ImGui::TextDisabled("Hold %s in game to run. Release to stop immediately. %s disarms.",runLbl,stopLbl);
+        }
         ImGui::Text("Area: %s%s%s",
             b.areaName[0]?b.areaName:(b.area[0]?b.area:"Not in playable area"),
             b.area[0]?"  (":"", b.area[0]?b.area:"");
@@ -480,7 +550,7 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Combat & Keys Card ---
+        // --- Combat & Skills Card ---
         bool changed=false;
         beginCard("##walkerCombat");
         ImGui::TextColored({.38f,.91f,.75f,1},"Combat & Skills");
@@ -508,10 +578,38 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
+        // --- Kiting, Ground Effects & Dodge Roll Card ---
+        beginCard("##walkerEvasion");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Kiting, Ground Effects & Dodge Roll");
+        ImGui::Separator();
+        changed|=ImGui::Checkbox("Kite enemies while casting (create distance)###kite",&cfg.kiteEnabled);
+        if(cfg.kiteEnabled){
+            changed|=ImGui::SliderInt("Kiting spacing###kiteRange",&cfg.kiteRange,12,70,"%d cells");
+        }
+        changed|=ImGui::Checkbox("Avoid Ground Effects & Delirium Bombs (SDK GroundEffect)###groundFx",&cfg.avoidGroundEffects);
+        ImGui::Separator();
+        changed|=ImGui::Checkbox("Auto Dodge Roll to avoid damage###dodge",&cfg.dodgeEnabled);
+        if(cfg.dodgeEnabled){
+            changed|=ImGui::SliderInt("Dodge cooldown###dodgeCd",&cfg.dodgeCooldownMs,500,5000,"%d ms");
+            changed|=ImGui::SliderInt("HP+ES burst damage trigger###dodgeDmg",&cfg.dodgeDamagePct,3,50,"%d%%");
+            changed|=ImGui::Checkbox("Dodge out of Ground Effects###dodgeHz",&cfg.dodgeOnHazard);
+            ImGui::SameLine();
+            changed|=ImGui::Checkbox("Dodge incoming attacks / swarms###dodgeThr",&cfg.dodgeOnThreat);
+        }
+        endCard();
+        ImGui::Spacing();
+
         // --- Navigation & Pathfinding Card ---
         beginCard("##walkerNav");
         ImGui::TextColored({.38f,.91f,.75f,1},"Navigation & Pathfinding");
         ImGui::Separator();
+        int actMode=cfg.toggleMode?0:1;
+        if(ImGui::Combo("Run activation###actMode",&actMode,"Toggle to run (press once)\0Hold to run\0")){
+            cfg.toggleMode=(actMode==0);
+            toggledOn=false;
+            input.releaseAll();
+            changed=true;
+        }
         const char* inputModes="WASD (W / A / S / D)\0Click to Move (Mouse + Move key)\0";
         if(ImGui::Combo("In-game input method###inputMode",&cfg.inputMode,inputModes)){
             input.releaseAll();
@@ -537,7 +635,7 @@ struct Walker final : PluginV6 {
         ImGui::Separator();
         hotkeyPanel();
         ImGui::Separator();
-        changed|=ImGui::Checkbox("Target crosshair###preview",&cfg.preview);
+        changed|=ImGui::Checkbox("Target crosshair & hazard rings###preview",&cfg.preview);
         ImGui::SameLine();
         changed|=ImGui::Checkbox("Route on map###mapRoute",&cfg.mapRoute);
         ImGui::SameLine();
@@ -548,13 +646,18 @@ struct Walker final : PluginV6 {
         // --- Diagnostics Card ---
         if(ImGui::CollapsingHeader("Diagnostics & SDK Telemetry###diag")){
             beginCard("##walkerDiag");
-            ImGui::Text("Input: %s  activeWASD=[%s]  sentInputs=%u  stalls=%u",
+            ImGui::Text("Mode: %s / %s  activeWASD=[%s]  sentInputs=%u  dodges=%u  stalls=%u",
+                cfg.toggleMode?"Toggle":"Hold",
                 cfg.inputMode==MoveWasd?"WASD":"Click-to-Move",
                 input.heldWasdMask?InputDriver::wasdLabel(input.heldWasdMask):"-",
-                input.sentCount,stallCount);
-            ImGui::Text("SDK v6 Services: Rooms=%s  ActorAction=%s  Pathfinding=%s  HeightGrid=%s",
-                b.sdkHasRooms?"ON":"off",b.sdkHasActorAction?"ON":"off",
-                b.sdkHasPathfinding?"ON":"off",b.sdkHasHeightGrid?"ON":"off");
+                input.sentCount,dodgeCount,stallCount);
+            ImGui::Text("Evasion: hazards=%d (inHazard=%s)  kite=%s  threat=%s  burstDmg=%d%%",
+                b.nHazard,b.inHazard?"YES":"no",b.needKite?"YES":"no",
+                b.incomingThreat?"YES":"no",b.damageBurstPct);
+            ImGui::Text("SDK v6 Services: Rooms=%s  GroundEffect=%s  ActorAction=%s  Pathfinding=%s  HeightGrid=%s",
+                b.sdkHasRooms?"ON":"off",b.sdkHasGroundEffect?"ON":"off",
+                b.sdkHasActorAction?"ON":"off",b.sdkHasPathfinding?"ON":"off",
+                b.sdkHasHeightGrid?"ON":"off");
             ImGui::Text("SDK Guards: HostAuto=%s (%s)  UiFind=%s  InfoWindow=%s",
                 b.sdkHasHostAuto?"ON":"off",b.hostAutoActive?"ACTIVE":"idle",
                 b.sdkHasUiFind?"ON":"off",b.sdkHasInfoWindow?"ON":"off");
@@ -568,6 +671,14 @@ struct Walker final : PluginV6 {
                 b.route?b.route->state:0,
                 (b.route&&b.route->coarseMode)?"2x2-coarse":"1x1-fine",
                 b.route?b.route->pathCount():0);
+            if(b.nHazard>0){
+                ImGui::Separator();
+                ImGui::TextDisabled("Active Hazards:");
+                for(int i=0;i<low(b.nHazard,6);++i){
+                    ImGui::Text("  %s at (%d,%d) r=%.0f",b.hazards[i].type,
+                        b.hazards[i].p.x,b.hazards[i].p.y,b.hazards[i].radius);
+                }
+            }
             if(b.barSkillCount>0){
                 ImGui::Separator();
                 ImGui::TextDisabled("Skill Bar Slots:");
@@ -595,7 +706,7 @@ struct Walker final : PluginV6 {
         if(sEnabled&&second&&sReady)return 'A'+cfg.secondary-1;
         if(pReady)return 'A'+cfg.primary;
         if(sReady)return 'A'+cfg.secondary-1;
-        return 0; // both mapped skills on cooldown
+        return 0;
     }
 
     void tick(U64 now){
@@ -604,6 +715,7 @@ struct Walker final : PluginV6 {
 
         if(detachedFlag){
             detachedFlag=0;
+            toggledOn=false;
             input.releaseAll();
             b.reset();
             holdReason="Game detached";
@@ -625,27 +737,41 @@ struct Walker final : PluginV6 {
             progressAt=0;
         }
 
-        bool hold=keyDown(bind.run);
-        if(!hold){
-            released=true;
-            second=false;
-            progressAt=0;
-            input.releaseMove();
-        }
+        bool runDown=keyDown(bind.run);
 
-        // Handle menu visibility cleanly for BOTH overlay menu and Separate Menu Window (366+):
-        // - In Separate Menu Window mode (settingsGui && overlayGui && settingsGui != overlayGui):
-        //   only block when the game window loses foreground focus (user clicked the menu window).
-        // - In overlay menu mode (or before Settings was opened): pause while menu is visible.
+        // Handle menu visibility cleanly for BOTH overlay menu and Separate Menu Window (366+).
         bool separateMenu=(settingsGui!=nullptr&&overlayGui!=nullptr&&settingsGui!=overlayGui);
         bool overlayMenuBlocking=!separateMenu&&(now<settingsUntil||b.h->game.is_menu_visible()!=0);
         if(capture||overlayMenuBlocking){
+            prevRunDown=runDown;
             released=false;
             pauseTick(capture?"Capturing hotkey":"Menu open");
             return;
         }
 
+        // Edge-triggered Toggle-to-run (only toggles when armed and game is focused).
+        if(cfg.toggleMode){
+            if(armed&&focused(b.snap)&&runDown&&!prevRunDown){
+                toggledOn=!toggledOn;
+                if(!toggledOn){
+                    input.releaseAll();
+                    second=false;
+                    progressAt=0;
+                }
+            }
+            prevRunDown=runDown;
+        }else{
+            prevRunDown=runDown;
+            if(!runDown){
+                released=true;
+                second=false;
+                progressAt=0;
+                input.releaseMove();
+            }
+        }
+
         if(!armed){
+            toggledOn=false;
             input.releaseAll();
             runningNow=false;
             return;
@@ -656,18 +782,28 @@ struct Walker final : PluginV6 {
             return;
         }
 
-        // Snapshot freshness check (resumes automatically after loading screens).
         if(stamp!=b.snap.last_update_time){stamp=b.snap.last_update_time;stampAt=now;}
         if(stamp&&now-stampAt>1500){
             pauseTick("Waiting for game snapshot");
             return;
         }
 
+        bool wantRun=cfg.toggleMode?toggledOn:(runDown&&released);
+
         // Adaptive tick cadence: 24ms (~40Hz) while actively running, 100ms (~10Hz) when idle.
-        U64 cadence=hold?24:100;
+        U64 cadence=wantRun?24:100;
         if(now-lastLogicTick>=cadence){
             lastLogicTick=now;
-            b.update(now,hold);
+            b.update(now,wantRun);
+        }
+
+        // Auto-stop toggle safely on town/hideout or player death so it never runs unexpectedly!
+        if(cfg.toggleMode&&toggledOn&&
+           (b.snap.is_town||b.snap.is_hideout||b.snap.vitals.is_town_or_hideout||
+            b.snap.vitals.current_hp<=0||b.deathScreenOpen)){
+            toggledOn=false;
+            wantRun=false;
+            input.releaseAll();
         }
 
         if(b.hostAutoActive){
@@ -682,37 +818,83 @@ struct Walker final : PluginV6 {
             pauseTick("Game window not focused");
             return;
         }
-        if(userInputBusy(bind)){
+        if(userInputBusy(bind,cfg.dodgeEnabled?cfg.dodgeKey:0)){
             pauseTick("User input / modifier held");
             return;
         }
 
         holdReason=nullptr;
 
-        if(!hold||!released){
+        if(!wantRun){
+            input.releaseMove();
             runningNow=false;
             return;
         }
 
         runningNow=true;
+        float ox=b.hasPlayerScreen?b.playerScreenX:b.snap.screen_width*0.5f;
+        float oy=b.hasPlayerScreen?b.playerScreenY:b.snap.screen_height*0.47f;
 
+        // --- Priority 0: Reactive Dodge Roll to avoid incoming damage / Ground Effects ---
+        if(cfg.dodgeEnabled&&b.shouldDodge&&now>=nextDodgeAt){
+            float escX=b.hasKiteAim?b.kiteAimX:(2.f*ox-b.aimX);
+            float escY=b.hasKiteAim?b.kiteAimY:(2.f*oy-b.aimY);
+            if(input.dodgeRoll(b.snap,cfg.inputMode,ox,oy,escX,escY,cfg.dodgeKey,now)){
+                nextDodgeAt=now+(U64)cfg.dodgeCooldownMs;
+                lastDodgeAt=now;
+                ++dodgeCount;
+                b.acknowledgeDodge(now);
+                return;
+            }
+        }
+
+        // --- Priority 1: Combat + Kiting + Ground Effect Synergy ---
         if(b.intent==1){
-            // Combat: release movement keys, respect ActorAction animation & cast delay.
             progressAt=0;
-            input.releaseMove();
-            if(now<nextCastAt)return;
-            if(cfg.waitForCast&&b.playerUsingAbility&&now<nextCastAt+250)return;
-            int castKey=chooseCastKey();
-            if(!castKey)return;
-            if(input.castSkill(b.snap,b.aimX,b.aimY,castKey,cfg.castHoldMs,now)){
-                if(cfg.secondary>0)second=!second;
-                nextCastAt=now+(U64)cfg.delay;
+            bool shouldEvadeOrKite=(b.inHazard||b.needKite)&&b.hasKiteAim;
+
+            if(cfg.inputMode==MoveWasd){
+                // WASD mode: continuously steer W/A/S/D away from enemies & ground effects
+                // WHILE casting skills toward the enemy cursor position!
+                if(shouldEvadeOrKite){
+                    input.walkWasd(ox,oy,b.kiteAimX,b.kiteAimY,now,true);
+                }else{
+                    input.releaseWasd();
+                }
+
+                if(now<nextCastAt)return;
+                if(cfg.waitForCast&&b.playerUsingAbility&&now<nextCastAt+250)return;
+                int castKey=chooseCastKey();
+                if(!castKey)return;
+                if(input.castSkill(b.snap,b.aimX,b.aimY,castKey,cfg.castHoldMs,now,shouldEvadeOrKite)){
+                    if(cfg.secondary>0)second=!second;
+                    nextCastAt=now+(U64)cfg.delay;
+                }
+                return;
+            }
+
+            // Click-to-Move mode: cast when ready, stutter-step kite to safe point between casts!
+            if(now>=nextCastAt&&!(cfg.waitForCast&&b.playerUsingAbility&&now<nextCastAt+250)){
+                int castKey=chooseCastKey();
+                if(castKey&&input.castSkill(b.snap,b.aimX,b.aimY,castKey,cfg.castHoldMs,now,false)){
+                    if(cfg.secondary>0)second=!second;
+                    nextCastAt=now+(U64)cfg.delay;
+                    return;
+                }
+            }
+            if(shouldEvadeOrKite&&!input.pulsedKey&&now>=nextMoveAt){
+                int moveKey='A'+cfg.move;
+                if(input.walkTo(b.snap,b.kiteAimX,b.kiteAimY,moveKey,false,high(35,cfg.castHoldMs),now)){
+                    nextMoveAt=now+(U64)low(cfg.moveDelay,140);
+                }
+            }else if(!shouldEvadeOrKite){
+                input.releaseMove();
             }
             return;
         }
 
+        // --- Priority 2: Navigation & Ground Effect Evasion ---
         if(b.intent==2){
-            // Movement stall detection & automatic recovery (never disarms!).
             U64 stallLimit=(cfg.inputMode==MoveWasd)?1400:1800;
             if(!progressAt||dist(anchor,b.player)>7*7){
                 anchor=b.player;progressAt=now;
@@ -724,8 +906,6 @@ struct Walker final : PluginV6 {
                 return;
             }
             if(cfg.inputMode==MoveWasd){
-                float ox=b.hasPlayerScreen?b.playerScreenX:b.snap.screen_width*0.5f;
-                float oy=b.hasPlayerScreen?b.playerScreenY:b.snap.screen_height*0.47f;
                 input.walkWasd(ox,oy,b.aimX,b.aimY,now);
                 return;
             }
@@ -753,7 +933,7 @@ struct Walker final : PluginV6 {
         bool overlayMenuBlocking=!separateMenu&&(now<settingsUntil||b.h->game.is_menu_visible()!=0);
         if(b.inMap&&b.active()&&!overlayMenuBlocking){
             if(cfg.mapRoute)drawMapRoute(b);
-            if(cfg.preview&&b.intent)drawWorldMarker(gui,b);
+            if(cfg.preview&&(b.intent||b.nHazard>0))drawWorldMarker(gui,b);
         }
 
         if(cfg.showHud&&b.snap.is_attached){
@@ -761,7 +941,8 @@ struct Walker final : PluginV6 {
             Hotkeys::label(bind.run,runLbl);
             bool prevHud=cfg.showHud;
             const char* moveTag=(cfg.inputMode==MoveWasd)?InputDriver::wasdLabel(input.heldWasdMask):nullptr;
-            drawHudWindow(this,b,&cfg.showHud,armed,runningNow,holdReason,runLbl,moveTag);
+            bool recentDodge=(lastDodgeAt>0&&now>=lastDodgeAt&&now-lastDodgeAt<450);
+            drawHudWindow(this,b,&cfg.showHud,armed,runningNow,cfg.toggleMode,toggledOn,recentDodge,holdReason,runLbl,moveTag);
             if(prevHud&&!cfg.showHud)SaveSettings();
         }
     }
@@ -782,7 +963,7 @@ EXPORT const PluginInfoAbi* PluginSDK_GetInfo(){
         "Walker",
         version,
         "kokochan7",
-        "SDK v6 hold-to-run navigation & combat assistant with AreaGraph rooms, hierarchical A* and live HUD."
+        "SDK v6 toggle-to-run WASD/Click-to-Move assistant with kiting, GroundEffect evasion & Dodge Roll."
     };
     return &info;
 }

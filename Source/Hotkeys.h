@@ -7,19 +7,27 @@ struct Hotkeys {
 
     static bool supported(int k){
         return (k>=0x70&&k<=0x7b)||(k>='A'&&k<='Z')||(k>='0'&&k<='9')||
-               (k>=0x60&&k<=0x69)||(k>=4&&k<=6)||k==0x20||k==0xC0||k==0x14;
+               (k>=0x60&&k<=0x69)||(k>=4&&k<=6)||k==0x20||k==0xC0||k==0x14||k==0x10;
     }
 
-    bool valid(int a,int b,int move)const{
-        return supported(run)&&supported(halt)&&run!=halt&&run!=a&&run!=b&&run!=move&&
+    bool valid(int a,int b,int move,int dodge=0)const{
+        bool ok=supported(run)&&supported(halt)&&run!=halt&&run!=a&&run!=b&&run!=move&&
             halt!=a&&halt!=b&&halt!=move&&a!=move&&(!b||(a!=b&&move!=b));
+        if(ok&&dodge){
+            ok=supported(dodge)&&dodge!=run&&dodge!=halt&&dodge!=a&&dodge!=b&&dodge!=move;
+        }
+        return ok;
     }
 
-    bool validWasd(int a,int b)const{
+    bool validWasd(int a,int b,int dodge=0)const{
         auto isWasd=[](int k){return k=='W'||k=='A'||k=='S'||k=='D';};
-        return supported(run)&&supported(halt)&&run!=halt&&
+        bool ok=supported(run)&&supported(halt)&&run!=halt&&
             !isWasd(run)&&!isWasd(halt)&&!isWasd(a)&&(!b||!isWasd(b))&&
             run!=a&&run!=b&&halt!=a&&halt!=b&&(!b||a!=b);
+        if(ok&&dodge){
+            ok=supported(dodge)&&!isWasd(dodge)&&dodge!=run&&dodge!=halt&&dodge!=a&&dodge!=b;
+        }
+        return ok;
     }
 
     static const char* label(int k,char (&buf)[16]){
@@ -27,6 +35,7 @@ struct Hotkeys {
         if(k==5)return "Mouse 4";
         if(k==6)return "Mouse 5";
         if(k==0x20)return "Space";
+        if(k==0x10)return "Shift";
         if(k==0xC0)return "` (Tilde)";
         if(k==0x14)return "CapsLock";
         int i=0;
@@ -50,6 +59,7 @@ struct Hotkeys {
         if(k>='0'&&k<='9')return ImGuiKey(ImGuiKey_0+k-'0');
         if(k>=0x60&&k<=0x69)return ImGuiKey(ImGuiKey_Keypad0+k-0x60);
         if(k==0x20)return ImGuiKey_Space;
+        if(k==0x10)return ImGuiKey_LeftShift;
         if(k==0xC0)return ImGuiKey_GraveAccent;
         if(k==0x14)return ImGuiKey_CapsLock;
         return ImGuiKey(ImGuiKey_MouseMiddle+k-4);
@@ -62,6 +72,7 @@ struct Hotkeys {
         if(ImGui::IsMouseClicked(3)||ImGui::IsKeyPressed(ImGuiKey_MouseX1,false))return 5;
         if(ImGui::IsMouseClicked(4)||ImGui::IsKeyPressed(ImGuiKey_MouseX2,false))return 6;
         if(ImGui::IsKeyPressed(ImGuiKey_Space,false))return 0x20;
+        if(ImGui::IsKeyPressed(ImGuiKey_LeftShift,false)||ImGui::IsKeyPressed(ImGuiKey_RightShift,false))return 0x10;
         if(ImGui::IsKeyPressed(ImGuiKey_GraveAccent,false))return 0xC0;
         if(ImGui::IsKeyPressed(ImGuiKey_CapsLock,false))return 0x14;
         for(int k='0';k<='9';++k)if(ImGui::IsKeyPressed(imkey(k),false))return k;
@@ -118,21 +129,36 @@ enum MoveInputMode : int {
 };
 
 struct WalkerConfig {
-    int inputMode=MoveWasd; // 0=WASD (W/A/S/D), 1=Click to Move
-    int primary=16;         // 'Q' (0..25 => A..Z)
-    int secondary=0;        // 0=Off, 1..26 => A..Z
-    int move=19;            // 'T' (used in Click to Move mode)
-    int primarySlot=-1;     // -1=Auto/Unlinked, 0..15 => SkillBarSlot
-    int secondarySlot=-1;   // -1=Auto/Unlinked, 0..15 => SkillBarSlot
+    int inputMode=MoveWasd;   // 0=WASD (W/A/S/D), 1=Click to Move
+    bool toggleMode=true;     // true=Toggle to run (default), false=Hold to run
+    int primary=16;           // 'Q' (0..25 => A..Z)
+    int secondary=0;          // 0=Off, 1..26 => A..Z
+    int move=19;              // 'T' (used in Click to Move mode)
+    int primarySlot=-1;       // -1=Auto/Unlinked, 0..15 => SkillBarSlot
+    int secondarySlot=-1;     // -1=Auto/Unlinked, 0..15 => SkillBarSlot
     int radius=65;
-    int delay=350;          // ms cast interval
-    int moveDelay=180;      // ms move tap interval (when Click-to-Move + tap mode)
-    int castHoldMs=35;      // ms real key-hold duration so PoE2 registers every cast
+    int delay=350;            // ms cast interval
+    int moveDelay=180;        // ms move tap interval (when Click-to-Move + tap mode)
+    int castHoldMs=35;        // ms real key-hold duration so PoE2 registers every cast
     int look=24;
-    int navMode=0;          // NavAuto
+    int navMode=0;            // NavAuto
+
+    // Kiting & Ground Effect avoidance
+    bool kiteEnabled=true;          // move away / orbit enemies while casting
+    int kiteRange=32;               // desired safe spacing from enemies in grid cells
+    bool avoidGroundEffects=true;   // evade SDK GroundEffect & DeliriumBomb hazards
+
+    // Dodge Roll avoidance
+    bool dodgeEnabled=true;         // auto Dodge Roll to evade incoming damage/hazards
+    int dodgeKey=0x20;              // default Space (0x20)
+    int dodgeCooldownMs=1500;       // minimum cooldown between dodge rolls
+    int dodgeDamagePct=12;          // HP+ES burst loss % threshold to trigger Dodge Roll
+    bool dodgeOnHazard=true;        // dodge roll out of damaging ground effects
+    bool dodgeOnThreat=true;        // dodge roll when boss/enemy telegraphs attack or crowds player
+
     bool endgameOnly=false;
-    bool holdToMove=true;   // smooth continuous move-key hold in Click-to-Move mode
-    bool waitForCast=true;  // respect SDK ActorAction casting flag
+    bool holdToMove=true;           // smooth continuous move-key hold in Click-to-Move mode
+    bool waitForCast=true;          // respect SDK ActorAction casting flag
     bool preview=true;
     bool mapRoute=true;
     bool showHud=true;
@@ -150,6 +176,10 @@ struct WalkerConfig {
         castHoldMs=high(16,low(120,castHoldMs));
         look=high(8,low(48,look));
         navMode=high(0,low(3,navMode));
+        kiteRange=high(12,low(70,kiteRange));
+        if(!Hotkeys::supported(dodgeKey))dodgeKey=0x20;
+        dodgeCooldownMs=high(500,low(5000,dodgeCooldownMs));
+        dodgeDamagePct=high(3,low(50,dodgeDamagePct));
     }
 
     bool save(const char* dir)const{
@@ -158,6 +188,7 @@ struct WalkerConfig {
         if(!Hotkeys::makeIniPath(dir,tail,sizeof(tail),file))return false;
         bool ok=true;
         ok&=Hotkeys::writeInt(file,L"InputMode",inputMode);
+        ok&=Hotkeys::writeInt(file,L"ToggleMode",toggleMode?1:0);
         ok&=Hotkeys::writeInt(file,L"Primary",primary);
         ok&=Hotkeys::writeInt(file,L"Secondary",secondary);
         ok&=Hotkeys::writeInt(file,L"Move",move);
@@ -169,6 +200,15 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"CastHoldMs",castHoldMs);
         ok&=Hotkeys::writeInt(file,L"Look",look);
         ok&=Hotkeys::writeInt(file,L"NavMode",navMode);
+        ok&=Hotkeys::writeInt(file,L"KiteEnabled",kiteEnabled?1:0);
+        ok&=Hotkeys::writeInt(file,L"KiteRange",kiteRange);
+        ok&=Hotkeys::writeInt(file,L"AvoidGroundEffects",avoidGroundEffects?1:0);
+        ok&=Hotkeys::writeInt(file,L"DodgeEnabled",dodgeEnabled?1:0);
+        ok&=Hotkeys::writeInt(file,L"DodgeKey",dodgeKey);
+        ok&=Hotkeys::writeInt(file,L"DodgeCooldownMs",dodgeCooldownMs);
+        ok&=Hotkeys::writeInt(file,L"DodgeDamagePct",dodgeDamagePct);
+        ok&=Hotkeys::writeInt(file,L"DodgeOnHazard",dodgeOnHazard?1:0);
+        ok&=Hotkeys::writeInt(file,L"DodgeOnThreat",dodgeOnThreat?1:0);
         ok&=Hotkeys::writeInt(file,L"EndgameOnly",endgameOnly?1:0);
         ok&=Hotkeys::writeInt(file,L"HoldToMove",holdToMove?1:0);
         ok&=Hotkeys::writeInt(file,L"WaitForCast",waitForCast?1:0);
@@ -183,24 +223,34 @@ struct WalkerConfig {
         wchar_t file[1024];
         const wchar_t tail[]=L"\\Walker.ini";
         if(!Hotkeys::makeIniPath(dir,tail,sizeof(tail),file))return;
-        inputMode    =(int)GetPrivateProfileIntW(L"Walker",L"InputMode",inputMode,file);
-        primary      =(int)GetPrivateProfileIntW(L"Walker",L"Primary",primary,file);
-        secondary    =(int)GetPrivateProfileIntW(L"Walker",L"Secondary",secondary,file);
-        move         =(int)GetPrivateProfileIntW(L"Walker",L"Move",move,file);
-        primarySlot  =(int)GetPrivateProfileIntW(L"Walker",L"PrimarySlot",primarySlot,file);
-        secondarySlot=(int)GetPrivateProfileIntW(L"Walker",L"SecondarySlot",secondarySlot,file);
-        radius       =(int)GetPrivateProfileIntW(L"Walker",L"Radius",radius,file);
-        delay        =(int)GetPrivateProfileIntW(L"Walker",L"Delay",delay,file);
-        moveDelay    =(int)GetPrivateProfileIntW(L"Walker",L"MoveDelay",moveDelay,file);
-        castHoldMs   =(int)GetPrivateProfileIntW(L"Walker",L"CastHoldMs",castHoldMs,file);
-        look         =(int)GetPrivateProfileIntW(L"Walker",L"Look",look,file);
-        navMode      =(int)GetPrivateProfileIntW(L"Walker",L"NavMode",navMode,file);
-        endgameOnly  =GetPrivateProfileIntW(L"Walker",L"EndgameOnly",endgameOnly?1:0,file)!=0;
-        holdToMove   =GetPrivateProfileIntW(L"Walker",L"HoldToMove",holdToMove?1:0,file)!=0;
-        waitForCast  =GetPrivateProfileIntW(L"Walker",L"WaitForCast",waitForCast?1:0,file)!=0;
-        preview      =GetPrivateProfileIntW(L"Walker",L"Preview",preview?1:0,file)!=0;
-        mapRoute     =GetPrivateProfileIntW(L"Walker",L"MapRoute",mapRoute?1:0,file)!=0;
-        showHud      =GetPrivateProfileIntW(L"Walker",L"ShowHud",showHud?1:0,file)!=0;
+        inputMode         =(int)GetPrivateProfileIntW(L"Walker",L"InputMode",inputMode,file);
+        toggleMode        =GetPrivateProfileIntW(L"Walker",L"ToggleMode",toggleMode?1:0,file)!=0;
+        primary           =(int)GetPrivateProfileIntW(L"Walker",L"Primary",primary,file);
+        secondary         =(int)GetPrivateProfileIntW(L"Walker",L"Secondary",secondary,file);
+        move              =(int)GetPrivateProfileIntW(L"Walker",L"Move",move,file);
+        primarySlot       =(int)GetPrivateProfileIntW(L"Walker",L"PrimarySlot",primarySlot,file);
+        secondarySlot     =(int)GetPrivateProfileIntW(L"Walker",L"SecondarySlot",secondarySlot,file);
+        radius            =(int)GetPrivateProfileIntW(L"Walker",L"Radius",radius,file);
+        delay             =(int)GetPrivateProfileIntW(L"Walker",L"Delay",delay,file);
+        moveDelay         =(int)GetPrivateProfileIntW(L"Walker",L"MoveDelay",moveDelay,file);
+        castHoldMs        =(int)GetPrivateProfileIntW(L"Walker",L"CastHoldMs",castHoldMs,file);
+        look              =(int)GetPrivateProfileIntW(L"Walker",L"Look",look,file);
+        navMode           =(int)GetPrivateProfileIntW(L"Walker",L"NavMode",navMode,file);
+        kiteEnabled       =GetPrivateProfileIntW(L"Walker",L"KiteEnabled",kiteEnabled?1:0,file)!=0;
+        kiteRange         =(int)GetPrivateProfileIntW(L"Walker",L"KiteRange",kiteRange,file);
+        avoidGroundEffects=GetPrivateProfileIntW(L"Walker",L"AvoidGroundEffects",avoidGroundEffects?1:0,file)!=0;
+        dodgeEnabled      =GetPrivateProfileIntW(L"Walker",L"DodgeEnabled",dodgeEnabled?1:0,file)!=0;
+        dodgeKey          =(int)GetPrivateProfileIntW(L"Walker",L"DodgeKey",dodgeKey,file);
+        dodgeCooldownMs   =(int)GetPrivateProfileIntW(L"Walker",L"DodgeCooldownMs",dodgeCooldownMs,file);
+        dodgeDamagePct    =(int)GetPrivateProfileIntW(L"Walker",L"DodgeDamagePct",dodgeDamagePct,file);
+        dodgeOnHazard     =GetPrivateProfileIntW(L"Walker",L"DodgeOnHazard",dodgeOnHazard?1:0,file)!=0;
+        dodgeOnThreat     =GetPrivateProfileIntW(L"Walker",L"DodgeOnThreat",dodgeOnThreat?1:0,file)!=0;
+        endgameOnly       =GetPrivateProfileIntW(L"Walker",L"EndgameOnly",endgameOnly?1:0,file)!=0;
+        holdToMove        =GetPrivateProfileIntW(L"Walker",L"HoldToMove",holdToMove?1:0,file)!=0;
+        waitForCast       =GetPrivateProfileIntW(L"Walker",L"WaitForCast",waitForCast?1:0,file)!=0;
+        preview           =GetPrivateProfileIntW(L"Walker",L"Preview",preview?1:0,file)!=0;
+        mapRoute          =GetPrivateProfileIntW(L"Walker",L"MapRoute",mapRoute?1:0,file)!=0;
+        showHud           =GetPrivateProfileIntW(L"Walker",L"ShowHud",showHud?1:0,file)!=0;
         clamp();
     }
 };

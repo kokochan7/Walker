@@ -7,8 +7,16 @@ struct Hit {
     int score; // lower is higher priority
     int rarity;
     int subtype;
+    Cell p;
     float x,y;
-    uintptr_t pos,target;
+    uintptr_t pos,target,actor;
+};
+
+struct Hazard {
+    Cell p;
+    float radius;   // grid cells
+    float wx,wy,wz; // world coords for visual warning ring
+    char type[32];
 };
 
 struct GoalCand {
@@ -59,6 +67,15 @@ struct Logic {
     bool endgameOnly=false;
     int navMode=NavAuto;
 
+    // Kiting, Ground Effect & Dodge Roll configuration synced from WalkerConfig
+    bool kiteEnabled=true;
+    int kiteRange=32;
+    bool avoidGroundEffects=true;
+    bool dodgeEnabled=true;
+    int dodgeDamagePct=12;
+    bool dodgeOnHazard=true;
+    bool dodgeOnThreat=true;
+
     // SDK feature availability flags (detected cleanly via HostAbi::size_bytes)
     bool sdkHasAreaId=false;
     bool sdkHasRooms=false;
@@ -68,6 +85,7 @@ struct Logic {
     bool sdkHasUiFind=false;
     bool sdkHasInfoWindow=false;
     bool sdkHasHeightGrid=false;
+    bool sdkHasGroundEffect=false;
 
     // Live player action / UI / skill state from SDK v6
     bool playerUsingAbility=false;
@@ -78,6 +96,28 @@ struct Logic {
     int gamePathNodes=0;
     SkillBarSlot barSlots[16]={};
     int barSkillCount=0;
+
+    // Ground Effect hazards & incoming threat telemetry
+    static constexpr int kMaxHazards=12;
+    Hazard hazards[kMaxHazards]={};
+    int nHazard=0;
+    bool inHazard=false;
+    bool incomingThreat=false;
+    bool tookDamageBurst=false;
+    bool needKite=false;
+    bool shouldDodge=false;
+    const char* dodgeReason=nullptr;
+    int closestEnemyDistSq=0x3fffffff;
+    int closeEnemyCount=0;
+    bool closestEnemyIsBoss=false;
+    int peakPool=0,damageBurstPct=0;
+    U64 peakPoolAt=0;
+
+    // Kiting / Evasion output (screen coordinates to move/dodge toward)
+    bool hasKiteAim=false;
+    Cell kiteCell{};
+    float kiteAimX=0,kiteAimY=0;
+    float prevKiteDx=0,prevKiteDy=0;
 
     // Goal tracking (supports multiple boss room/tile candidates without deadlocking)
     static constexpr int kMaxCands=8;
@@ -101,19 +141,20 @@ struct Logic {
     bool hasPlayerScreen=false;
     unsigned aimId=0,stickyId=0;
     int aimRarity=0;
-    // 0 idle, 1 combat, 2 navigation
+    // 0 idle, 1 combat, 2 navigation / hazard evasion
     int intent=0;
     float cachedScale=0;
 
     void detectCapabilities(){
-        sdkHasAreaId      = HAS_HOST_TAIL(h, get_area_id);
-        sdkHasRooms       = HAS_HOST_TAIL(h, enumerate_area_rooms);
-        sdkHasActorAction = HAS_HOST_TAIL(h, read_actor_action);
-        sdkHasPathfinding = HAS_HOST_TAIL(h, read_pathfinding);
-        sdkHasHostAuto    = HAS_HOST_TAIL(h, get_host_automation_active);
-        sdkHasUiFind      = HAS_HOST_TAIL(h, ui_find_elements);
-        sdkHasInfoWindow  = HAS_HOST_TAIL(h, info_window_begin) && HAS_HOST_TAIL(h, info_window_end);
-        sdkHasHeightGrid  = h && h->terrain.get_height_grid != nullptr;
+        sdkHasAreaId       = HAS_HOST_TAIL(h, get_area_id);
+        sdkHasRooms        = HAS_HOST_TAIL(h, enumerate_area_rooms);
+        sdkHasActorAction  = HAS_HOST_TAIL(h, read_actor_action);
+        sdkHasPathfinding  = HAS_HOST_TAIL(h, read_pathfinding);
+        sdkHasHostAuto     = HAS_HOST_TAIL(h, get_host_automation_active);
+        sdkHasUiFind       = HAS_HOST_TAIL(h, ui_find_elements);
+        sdkHasInfoWindow   = HAS_HOST_TAIL(h, info_window_begin) && HAS_HOST_TAIL(h, info_window_end);
+        sdkHasHeightGrid   = h && h->terrain.get_height_grid != nullptr;
+        sdkHasGroundEffect = HAS_HOST_TAIL(h, read_ground_effect);
     }
 
     void logInfo(const char* msg)const{
@@ -132,12 +173,16 @@ struct Logic {
         nearestMonsterDist=0x3fffffff;
         candCount=0;goalKind=GoalNone;
         roomsTotal=roomsMatched=0;roomRevision=0;
-        nHit=matched=tiles=intent=0;
+        nHit=nHazard=matched=tiles=intent=0;
         lastScan=gridRetry=skillScanAt=uiScanAt=0;
         zone=0;aimId=stickyId=0;aimRarity=0;
         cachedScale=0;areaDirty=false;
         playerUsingAbility=playerMoving=deathScreenOpen=hostAutoActive=false;
         playerAnimId=0;gamePathNodes=0;barSkillCount=0;
+        inHazard=incomingThreat=tookDamageBurst=needKite=shouldDodge=false;
+        dodgeReason=nullptr;hasKiteAim=false;prevKiteDx=prevKiteDy=0;
+        closestEnemyDistSq=0x3fffffff;closeEnemyCount=0;closestEnemyIsBoss=false;
+        peakPool=0;peakPoolAt=0;damageBurstPct=0;
     }
 
     bool readStr(uintptr_t a,char* out,int cap)const{
@@ -148,12 +193,26 @@ struct Logic {
         return *out!=0;
     }
 
+    bool readWStrNarrow(uintptr_t a,char* out,int cap)const{
+        if(!a||!h||!h->memory.read_wstring||!out||cap<2)return false;
+        wchar_t wbuf[128]={};
+        size_t n=h->memory.read_wstring(a,wbuf,128);
+        if(n<2)return false;
+        int len=low(cap-1,(int)n-1);
+        int j=0;
+        for(int i=0;i<len&&wbuf[i];++i){
+            wchar_t wc=wbuf[i];
+            out[j++]=(wc<128)?(char)wc:'?';
+        }
+        out[j]=0;
+        return j>0;
+    }
+
     void addCandidate(Cell p,int kind){
         if(!grid.inside(p))return;
         if(!grid.snap(p,35))return;
         for(int i=0;i<candCount;++i){
             if(dist(cands[i].p,p)<=36*36){
-                // Prefer AreaGraph room over generic tile if same area.
                 if(kind<cands[i].kind){cands[i].p=p;cands[i].kind=kind;}
                 return;
             }
@@ -216,11 +275,10 @@ struct Logic {
         return 1;
     }
 
-    // Check whether a skill bar slot (0-based, or -1 = disabled/unlinked) is ready to cast.
     bool isSkillSlotReady(int slotIndex)const{
         if(slotIndex<0||slotIndex>=16)return true;
         const auto& s=barSlots[slotIndex];
-        if(!s.valid)return true; // don't block if slot wasn't resolved
+        if(!s.valid)return true;
         if(!s.canBeUsed)return false;
         if(s.maxUses>0&&s.activeCooldowns>=s.maxUses)return false;
         return true;
@@ -228,7 +286,6 @@ struct Logic {
 
     void setGoal(Cell p,int kind){
         if(!grid.snap(p,35))return;
-        // Don't reset an already-planned route for minor jitter (<= 6 cells) on moving targets.
         bool movedFar=!hasGoal||dist(p,goal)>(kind==GoalMonster||kind==GoalLiveBoss?8*8:2*2);
         if(movedFar){
             goal=p;
@@ -239,6 +296,26 @@ struct Logic {
         checkpoint=(kind==GoalCheckpoint);
     }
 
+    void addHazard(Cell p,float rGrid,float wx,float wy,float wz,const char* typeName){
+        if(nHazard>=kMaxHazards)return;
+        // Merge near-duplicate hazards at the same cell.
+        for(int i=0;i<nHazard;++i){
+            if(dist(hazards[i].p,p)<=4*4){
+                if(rGrid>hazards[i].radius)hazards[i].radius=rGrid;
+                return;
+            }
+        }
+        auto& hz=hazards[nHazard++];
+        hz.p=p;hz.radius=rGrid;hz.wx=wx;hz.wy=wy;hz.wz=wz;
+        copyText(hz.type,sizeof(hz.type),typeName&&typeName[0]?typeName:"GroundEffect");
+    }
+
+    static bool isFriendlyGroundEffect(const char* typeId){
+        if(!typeId||!typeId[0])return false;
+        return glob("*consecrated*",typeId)||glob("*heal*",typeId)||
+               glob("*ally*",typeId)||glob("*friendly*",typeId)||glob("*shrine*",typeId);
+    }
+
     static int visitEntity(const EntityInfoAbi* e,const ComponentAddressesAbi* c,void* u){
         if(!e||!e->is_valid)return 1;
         auto& b=*(Logic*)u;
@@ -246,12 +323,37 @@ struct Logic {
         Cell p{int(e->grid_x),int(e->grid_y)};
 
         if(e->entity_type!=PSDK_ENTITY_TYPE_MONSTER){
-            if(!b.hasCheckpoint&&e->entity_type!=PSDK_ENTITY_TYPE_ITEM&&e->path_addr){
+            int d=dist(b.player,p);
+            // 1. Delirium bomb hazard detection
+            if(b.avoidGroundEffects&&e->entity_type==PSDK_ENTITY_TYPE_DELIRIUM_BOMB&&d<=60*60){
+                b.addHazard(p,16.f,e->world_x,e->world_y,e->world_z,"DeliriumBomb");
+                return 1;
+            }
+            if(e->entity_type==PSDK_ENTITY_TYPE_ITEM||e->entity_type==PSDK_ENTITY_TYPE_PLAYER)return 1;
+            if(e->path_addr){
                 char buf[512];
-                if(b.readStr(e->path_addr,buf,512)&&
-                   glob("Metadata/MiscellaneousObjects/Checkpoints/Checkpoint_Endgame_Boss*",buf)){
-                    b.checkpointPos=p;
-                    b.hasCheckpoint=true;
+                // Read path only for checkpoint discovery or nearby ground-effect hazards.
+                bool wantHazard=b.avoidGroundEffects&&b.nHazard<kMaxHazards&&d<=55*55;
+                if((!b.hasCheckpoint||wantHazard)&&b.readStr(e->path_addr,buf,512)){
+                    if(!b.hasCheckpoint&&glob("Metadata/MiscellaneousObjects/Checkpoints/Checkpoint_Endgame_Boss*",buf)){
+                        b.checkpointPos=p;
+                        b.hasCheckpoint=true;
+                    }
+                    if(wantHazard&&(glob("*visibleservergroundeffect*",buf)||glob("*ground_effects*",buf)||glob("*volatile*",buf))){
+                        float scale=(b.cachedScale>=1.f&&b.cachedScale<50.f)?b.cachedScale:10.87f;
+                        float rGrid=14.f;
+                        char typeName[32]={};
+                        bool skip=false;
+                        if(b.sdkHasGroundEffect&&e->address){
+                            GroundEffectAbi ge{};
+                            if(b.h->read_ground_effect(e->address,&ge)&&ge.valid){
+                                b.readWStrNarrow(ge.type_id_addr,typeName,sizeof(typeName));
+                                if(isFriendlyGroundEffect(typeName))skip=true;
+                                if(ge.radius>10.f)rGrid=clampf(ge.radius/scale,8.f,38.f);
+                            }
+                        }
+                        if(!skip)b.addHazard(p,rGrid,e->world_x,e->world_y,e->world_z,typeName[0]?typeName:"GroundEffect");
+                    }
                 }
             }
             return 1;
@@ -285,8 +387,6 @@ struct Logic {
         if(d>b.radius*b.radius)return 1;
         if(!b.grid.clearSpellLine(b.player,p))return 1;
 
-        // Compute priority score (lower = better):
-        // Base is squared distance, discounted for bosses/rares and current sticky target.
         int score=d;
         if(isBoss)score=score*6/10;
         else if(e->rarity==2)score=score*8/10;
@@ -295,12 +395,11 @@ struct Logic {
         if(b.nHit==kMaxHits&&score>=b.hits[kMaxHits-1].score)return 1;
 
         float sx=0,sy=0;
-        // Aim at chest/torso height (world_z - small offset or model center) for accurate hitboxes.
         if(!b.h->render.world_to_screen(e->world_x,e->world_y,e->world_z,&sx,&sy)||!b.safePoint(sx,sy))return 1;
 
         int i=low(b.nHit,kMaxHits-1);
         while(i>0&&b.hits[i-1].score>score){b.hits[i]=b.hits[i-1];--i;}
-        b.hits[i]={e->id,d,score,e->rarity,e->entity_subtype,sx,sy,c->positioned,c->targetable};
+        b.hits[i]={e->id,d,score,e->rarity,e->entity_subtype,p,sx,sy,c->positioned,c->targetable,c->actor};
         if(b.nHit<kMaxHits)++b.nHit;
         return 1;
     }
@@ -311,16 +410,68 @@ struct Logic {
     }
 
     bool chooseEnemy(){
+        closestEnemyDistSq=0x3fffffff;
+        closeEnemyCount=0;
+        closestEnemyIsBoss=false;
+        incomingThreat=false;
+
+        bool picked=false;
+        int checkedActors=0;
+
         for(int i=0;i<nHit;i++){
             const Hit& t=hits[i];
             PositionedAbi p{};TargetableAbi a{};
             if(!h->components.read_positioned(t.pos,&p)||!p.valid||p.is_friendly)continue;
             if(!h->components.read_targetable(t.target,&a)||!a.valid||!a.is_targetable||a.hidden_from_player)continue;
-            aimX=t.x;aimY=t.y;aimId=t.id;stickyId=t.id;aimRarity=t.rarity;
-            return true;
+
+            if(!picked){
+                aimX=t.x;aimY=t.y;aimId=t.id;stickyId=t.id;aimRarity=t.rarity;
+                picked=true;
+            }
+            if(t.d<closestEnemyDistSq){
+                closestEnemyDistSq=t.d;
+                closestEnemyIsBoss=(t.rarity>=2||t.subtype==PSDK_ENTITY_SUBTYPE_PINNACLE_BOSS);
+            }
+            if(t.d<=16*16)++closeEnemyCount;
+
+            // Check enemy ActorAction for incoming targeted attacks / boss slams (SDK v6 tail).
+            if(dodgeOnThreat&&sdkHasActorAction&&t.actor&&checkedActors<4&&t.d<=30*30){
+                ++checkedActors;
+                ActorActionAbi aa{};
+                if(h->read_actor_action(t.actor,&aa)&&aa.valid&&(aa.flags&0x800)){
+                    Cell dest{aa.dest_x,aa.dest_y};
+                    bool aimedAtPlayer=(aa.dest_x>0||aa.dest_y>0)&&dist(dest,player)<=14*14;
+                    bool closeBossCast=(t.rarity>=2&&t.d<=20*20);
+                    if(aimedAtPlayer||closeBossCast)incomingThreat=true;
+                }
+            }
         }
-        stickyId=0;aimRarity=0;
-        return false;
+        if(!picked){stickyId=0;aimRarity=0;}
+        return picked;
+    }
+
+    void trackDamageBurst(U64 now){
+        tookDamageBurst=false;
+        damageBurstPct=0;
+        int curPool=high(0,snap.vitals.current_hp)+high(0,snap.vitals.current_es);
+        int maxPool=high(0,snap.vitals.max_hp)+high(0,snap.vitals.max_es);
+        if(maxPool<=0)return;
+        if(!peakPoolAt||curPool>=peakPool||now-peakPoolAt>320){
+            peakPool=curPool;
+            peakPoolAt=now;
+        }
+        if(peakPool>curPool){
+            damageBurstPct=(100*(peakPool-curPool))/maxPool;
+            if(damageBurstPct>=dodgeDamagePct)tookDamageBurst=true;
+        }
+    }
+
+    void acknowledgeDodge(U64 now){
+        int curPool=high(0,snap.vitals.current_hp)+high(0,snap.vitals.current_es);
+        peakPool=curPool;
+        peakPoolAt=now;
+        tookDamageBurst=false;
+        shouldDodge=false;
     }
 
     float resolveScale(){
@@ -344,10 +495,8 @@ struct Logic {
         return 0.f;
     }
 
-    // Clamp an off-screen/HUD-edge projected waypoint smoothly along the ray from the player
-    // into the safe screen margin so walking NEVER stalls with "Route point outside view".
-    bool clampAimToSafeBox(float sx,float sy){
-        if(safePoint(sx,sy)){aimX=sx;aimY=sy;return true;}
+    bool clampPointToSafeBox(float sx,float sy,float& outX,float& outY)const{
+        if(safePoint(sx,sy)){outX=sx;outY=sy;return true;}
         float ox=hasPlayerScreen?playerScreenX:snap.screen_width*0.5f;
         float oy=hasPlayerScreen?playerScreenY:snap.screen_height*0.47f;
         float minX=snap.screen_width*0.10f,maxX=snap.screen_width*0.90f;
@@ -363,18 +512,17 @@ struct Logic {
         if(dy>0&&oy+dy>maxY){float c=(maxY-oy)/dy;if(c<t)t=c;}
         t=clampf(t,0.0f,1.0f);
         float rx=ox+dx*t,ry=oy+dy*t;
-        if((rx-ox)*(rx-ox)+(ry-oy)*(ry-oy)<1600.f)return false; // <40px from player center
+        if((rx-ox)*(rx-ox)+(ry-oy)*(ry-oy)<1600.f)return false;
         if(!safePoint(rx,ry))return false;
-        aimX=rx;aimY=ry;
+        outX=rx;outY=ry;
         return true;
     }
 
-    bool project(Cell p){
+    bool projectCell(Cell p,float& outX,float& outY){
         const auto& me=snap.player;
         float scale=resolveScale();
         if(!(scale>=1&&scale<50))return false;
 
-        // Try direct cell first, then halve distance toward player if behind camera.
         float hPlayer=terrainZ(player);
         float zSign=1.f;
         if(fabsf(hPlayer)>10.f&&fabsf(me.world_z+hPlayer)<fabsf(me.world_z-hPlayer))zSign=-1.f;
@@ -387,12 +535,129 @@ struct Logic {
                 me.world_x+(cur.x-me.grid_x)*scale,
                 me.world_y+(cur.y-me.grid_y)*scale,
                 me.world_z+dz,&sx,&sy)){
-                if(clampAimToSafeBox(sx,sy))return true;
+                if(clampPointToSafeBox(sx,sy,outX,outY))return true;
             }
             cur={(cur.x+player.x)/2,(cur.y+player.y)/2};
             if(dist(cur,player)<=4)break;
         }
         return false;
+    }
+
+    bool project(Cell p){
+        return projectCell(p,aimX,aimY);
+    }
+
+    // Evaluate ground hazards, enemy spacing, and Dodge Roll triggers, then pick the
+    // safest walkable escape/kiting cell around the player (never backs into walls or hazards).
+    void evaluateKiteAndDodge(){
+        inHazard=false;
+        hasKiteAim=false;
+        needKite=false;
+        shouldDodge=false;
+        dodgeReason=nullptr;
+
+        if(avoidGroundEffects){
+            for(int i=0;i<nHazard;++i){
+                float safeR=hazards[i].radius+4.f;
+                if((float)dist(player,hazards[i].p)<=safeR*safeR){
+                    inHazard=true;
+                    break;
+                }
+            }
+        }
+
+        needKite=kiteEnabled&&(closestEnemyDistSq<kiteRange*kiteRange);
+
+        if(dodgeEnabled){
+            if(tookDamageBurst){
+                shouldDodge=true;dodgeReason="Burst damage";
+            }else if(dodgeOnHazard&&inHazard){
+                shouldDodge=true;dodgeReason="Ground effect";
+            }else if(dodgeOnThreat&&incomingThreat){
+                shouldDodge=true;dodgeReason="Incoming attack";
+            }else if(dodgeOnThreat&&(closeEnemyCount>=2||(closestEnemyIsBoss&&closestEnemyDistSq<=15*15))){
+                shouldDodge=true;dodgeReason="Crowded / Boss close";
+            }
+        }
+
+        if(!inHazard&&!needKite&&!shouldDodge){
+            prevKiteDx=prevKiteDy=0;
+            return;
+        }
+
+        static const int kDirs[8][2]={
+            {1,0},{1,-1},{0,-1},{-1,-1},{-1,0},{-1,1},{0,1},{1,1}
+        };
+        static const float kNorm[8][2]={
+            {1.f,0.f},{0.7071f,-0.7071f},{0.f,-1.f},{-0.7071f,-0.7071f},
+            {-1.f,0.f},{-0.7071f,0.7071f},{0.f,1.f},{0.7071f,0.7071f}
+        };
+
+        float bestScore=-1e9f;
+        Cell bestCell=player;
+        float bestNx=0,bestNy=0;
+        bool found=false;
+
+        for(int dIdx=0;dIdx<8;++dIdx){
+            // Try 14 cells first, fall back to 9 cells in narrow corridors.
+            Cell q{};
+            bool ok=false;
+            const int steps[2]={14,9};
+            for(int s:steps){
+                int step=(kDirs[dIdx][0]&&kDirs[dIdx][1])?(s*7/10):s;
+                Cell cand{player.x+kDirs[dIdx][0]*step,player.y+kDirs[dIdx][1]*step};
+                if(grid.inside(cand)&&grid.clearLine(player,cand)){q=cand;ok=true;break;}
+            }
+            if(!ok)continue;
+
+            float score=0.f;
+            // Open-space bonus prevents kiting into corners/walls.
+            if(grid.coarseClear({q.x/2,q.y/2}))score+=18.f;
+
+            // Ground Effect avoidance (highest priority!).
+            if(avoidGroundEffects){
+                for(int i=0;i<nHazard;++i){
+                    float dCand=sqrtf((float)dist(q,hazards[i].p));
+                    float safeR=hazards[i].radius+6.f;
+                    if(dCand<safeR){
+                        score-=(safeR-dCand)*16.f;
+                    }else{
+                        score+=clampf(dCand-safeR,0.f,16.f)*1.5f;
+                    }
+                }
+            }
+
+            // Enemy spacing (create distance from close enemies while orbiting within cast radius).
+            int eCount=low(nHit,6);
+            for(int i=0;i<eCount;++i){
+                float dCur=sqrtf((float)dist(player,hits[i].p));
+                float dCand=sqrtf((float)dist(q,hits[i].p));
+                float w=(hits[i].rarity>=2||hits[i].subtype==PSDK_ENTITY_SUBTYPE_PINNACLE_BOSS)?1.6f:1.0f;
+                if(dCur<(float)kiteRange){
+                    score+=(dCand-dCur)*3.8f*w;
+                }
+                if(!inHazard&&dCand>(float)radius*0.92f){
+                    score-=(dCand-(float)radius*0.92f)*1.4f;
+                }
+            }
+
+            // Momentum continuity keeps orbital kiting smooth instead of jittering.
+            if(prevKiteDx!=0.f||prevKiteDy!=0.f){
+                score+=(kNorm[dIdx][0]*prevKiteDx+kNorm[dIdx][1]*prevKiteDy)*6.f;
+            }
+
+            if(score>bestScore){
+                bestScore=score;bestCell=q;
+                bestNx=kNorm[dIdx][0];bestNy=kNorm[dIdx][1];
+                found=true;
+            }
+        }
+
+        if(found&&projectCell(bestCell,kiteAimX,kiteAimY)){
+            kiteCell=bestCell;
+            hasKiteAim=true;
+            prevKiteDx=bestNx;prevKiteDy=bestNy;
+        }
     }
 
     bool active()const{
@@ -405,12 +670,10 @@ struct Logic {
     void refreshPlayerTelemetry(U64 now){
         hostAutoActive=sdkHasHostAuto&&h->get_host_automation_active()!=0;
 
-        // Player screen origin (used for ray-clamping and overlay arrow).
         hasPlayerScreen=h->render.world_to_screen(
             snap.player.world_x,snap.player.world_y,snap.player.world_z,
             &playerScreenX,&playerScreenY)!=0;
 
-        // Actor animation & current action flags (casting / moving).
         playerUsingAbility=false;
         playerMoving=false;
         playerAnimId=0;
@@ -430,7 +693,6 @@ struct Logic {
                         playerUsingAbility=true;
                 }
             }
-            // Refresh skill bar readiness every 150ms.
             if(h->components.enumerate_active_skills&&(!skillScanAt||now-skillScanAt>=150)){
                 skillScanAt=now;
                 for(int i=0;i<16;++i)barSlots[i]={};
@@ -439,7 +701,6 @@ struct Logic {
             }
         }
 
-        // Player's live game-engine pathfinding node count.
         gamePathNodes=0;
         if(sdkHasPathfinding&&snap.player.address){
             PathfindingAbi pf{};
@@ -447,7 +708,6 @@ struct Logic {
                 gamePathNodes=pf.node_count;
         }
 
-        // Check for death screen via UI search (throttled to 250ms).
         if(sdkHasUiFind&&(!uiScanAt||now-uiScanAt>=250)){
             uiScanAt=now;
             uintptr_t hit=0;
@@ -457,7 +717,6 @@ struct Logic {
     }
 
     void scanDestinations(U64 now){
-        // 1. Check AreaGraph rooms (instant revision check, zero cost when unchanged!).
         if(sdkHasRooms){
             uint64_t rev=0;
             int ready=h->enumerate_area_rooms(nullptr,nullptr,&rev);
@@ -468,14 +727,12 @@ struct Logic {
                 if(roomsMatched>0)logInfo("Walker: matched AreaGraph boss room");
             }
         }
-        // 2. Periodically scan .tdtx tile locations until we find a match.
         if(candCount==0&&(!lastScan||now-lastScan>=2500)){
             lastScan=now;matched=tiles=0;ambiguous=false;
             h->terrain.enumerate_tgt_locations(visitTile,this);
         }
     }
 
-    // Mark any candidate boss goal visited once player gets close.
     void updateVisitedCandidates(){
         for(int i=0;i<candCount;++i){
             if(!cands[i].visited&&dist(player,cands[i].p)<=18*18){
@@ -485,13 +742,10 @@ struct Logic {
     }
 
     void selectNavigationGoal(){
-        // Priority 1: Live Boss / Pinnacle Boss / POI Monster entity (all modes except CombatOnly).
         if(hasLiveBoss&&dist(player,liveBossPos)>14*14){
             setGoal(liveBossPos,GoalLiveBoss);
             return;
         }
-
-        // Priority 2-4 (Auto and BossOnly): Boss Checkpoint -> Boss Room -> Boss Tile.
         if(navMode==NavAuto||navMode==NavBossOnly){
             if(hasCheckpoint&&dist(player,checkpointPos)>14*14){
                 setGoal(checkpointPos,GoalCheckpoint);
@@ -501,7 +755,6 @@ struct Logic {
             for(int i=0;i<candCount;++i){
                 if(cands[i].visited)continue;
                 int d=dist(player,cands[i].p);
-                // Prefer AreaGraph rooms slightly over raw tile matches.
                 int score=cands[i].kind==GoalAreaRoom?d*9/10:d;
                 if(score<bestD){bestD=score;bestIdx=i;}
             }
@@ -510,21 +763,16 @@ struct Logic {
                 return;
             }
         }
-
         if(navMode==NavBossOnly){
             hasGoal=false;goalKind=GoalNone;
             return;
         }
-
-        // Priority 5 (Auto and ClearExplore): Chase nearest live hostile monster.
         if(hasNearestMonster){
             setGoal(nearestMonsterPos,GoalMonster);
             return;
         }
-
-        // Priority 6 (Auto and ClearExplore): Explore nearest unvisited walkable frontier.
         if(hasGoal&&goalKind==GoalFrontier&&dist(player,goal)>20*20&&route&&route->state>=0){
-            return; // keep heading to current frontier until reached or stalled
+            return;
         }
         Cell frontier{};
         if(grid.findFrontier(player,frontier)){
@@ -534,13 +782,11 @@ struct Logic {
         }
     }
 
-    // Called when movement stalls: avoid current frontier/monster chunk or force clean replan.
     void recoverFromStall(){
         if(goalKind==GoalFrontier){
             grid.markAvoided(goal);
             hasGoal=false;goalKind=GoalNone;
         }else if(goalKind==GoalAreaRoom||goalKind==GoalTile){
-            // If another candidate exists, mark current as visited/skipped so we try the next.
             int remaining=0;
             for(int i=0;i<candCount;++i)if(!cands[i].visited)++remaining;
             if(remaining>1){
@@ -604,7 +850,6 @@ struct Logic {
             if(v.release)v.release(v.opaque);
             if(!success)return;
 
-            // Load optional bulk height grid once per area for O(1) Z lookups.
             if(sdkHasHeightGrid){
                 HeightGridHandleAbi hg{};
                 h->terrain.get_height_grid(&hg);
@@ -623,19 +868,35 @@ struct Logic {
             return;
         }
 
+        resolveScale();
+        trackDamageBurst(now);
         grid.markVisited(player,44);
         scanDestinations(now);
 
-        // Single-pass entity scan for combat targets, boss entities, checkpoints, and nearest monster.
+        // Single-pass entity scan for combat targets, ground effects, checkpoints, and nearest monster.
         nHit=0;
+        nHazard=0;
         hasLiveBoss=false;
         hasNearestMonster=false;
         nearestMonsterDist=0x3fffffff;
         h->entities.enumerate(visitEntity,this);
 
-        if(chooseEnemy()){
+        bool hasEnemy=chooseEnemy();
+        evaluateKiteAndDodge();
+
+        if(hasEnemy){
             intent=1;
-            status=aimRarity>=3?"Engaging boss":"Engaging target";
+            if(inHazard)status="Kiting out of ground effect";
+            else if(needKite)status=aimRarity>=3?"Kiting boss":"Kiting & casting";
+            else status=aimRarity>=3?"Engaging boss":"Engaging target";
+            return;
+        }
+
+        // Standing inside a ground effect with no enemy in range: immediately evade out!
+        if(inHazard&&hasKiteAim&&navMode!=NavCombatOnly){
+            aimX=kiteAimX;aimY=kiteAimY;
+            intent=2;
+            status="Evading ground effect";
             return;
         }
 
@@ -663,7 +924,6 @@ struct Logic {
         if(!route->state)route->begin(grid,player,goal);
         if(route->state==1)route->advance(grid,running?4500:1500);
         if(route->state<0){
-            // Destination unreachable: mark frontier/candidate avoided and try another next tick.
             if(goalKind==GoalFrontier){
                 grid.markAvoided(goal);
                 hasGoal=false;goalKind=GoalNone;
@@ -685,6 +945,22 @@ struct Logic {
             status="Replanning route";
             return;
         }
+
+        // If the next waypoint steps straight into a ground effect, steer around it!
+        if(avoidGroundEffects&&nHazard>0){
+            bool waypointUnsafe=false;
+            for(int i=0;i<nHazard;++i){
+                float safeR=hazards[i].radius+4.f;
+                if((float)dist(nextCell,hazards[i].p)<=safeR*safeR){waypointUnsafe=true;break;}
+            }
+            if(waypointUnsafe&&hasKiteAim){
+                aimX=kiteAimX;aimY=kiteAimY;
+                intent=2;
+                status="Steering around ground effect";
+                return;
+            }
+        }
+
         if(!project(nextCell)){
             status="Adjusting view projection";
             return;

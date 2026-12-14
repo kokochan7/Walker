@@ -42,7 +42,7 @@ static void drawMapRoute(const Logic& b){
 
     const int n=b.route->pathCount();
     const int startIdx=low(b.route->index,n-1);
-    const int stride=high(1,startIdx/48); // cap to ~48 line segments for zero overhead
+    const int stride=high(1,startIdx/48);
     const ImU32 routeCol=b.goalKind==GoalFrontier?IM_COL32(110,195,255,190):IM_COL32(98,231,203,220);
 
     bool hasPrev=false;
@@ -53,10 +53,9 @@ static void drawMapRoute(const Logic& b){
             if(hasPrev)dl->AddLine({px,py},{sx,sy},routeCol,useLarge?2.2f:1.6f);
             px=sx;py=sy;hasPrev=true;
         }else hasPrev=false;
-        if(i>0&&i<stride)i=stride; // ensure final goal node (i==0) is always drawn
+        if(i>0&&i<stride)i=stride;
     }
 
-    // Draw destination diamond pin.
     float gx=0,gy=0;
     if(b.hasGoal&&proj(b.goal,gx,gy)){
         float r=useLarge?7.f:5.f;
@@ -66,30 +65,54 @@ static void drawMapRoute(const Logic& b){
     }
 }
 
-// Draw world target crosshair + subtle direction line.
+// Draw detected Ground Effect hazard rings, kiting vector, and target crosshair.
 static void drawWorldMarker(ImGuiContext* g,const Logic& b){
-    if(!g||!g->WithinFrameScope||!b.intent)return;
-    ImU32 col=b.intent==1?IM_COL32(255,152,89,255):IM_COL32(98,231,203,255);
-    // Prefer zero-growth foreground draw if already active, else draw via background draw list.
-    if(!marker(g,b.aimX,b.aimY,col)){
-        ImDrawList* dl=ImGui::GetBackgroundDrawList();
-        if(!dl)return;
+    if(!g||!g->WithinFrameScope)return;
+    ImDrawList* dl=ImGui::GetBackgroundDrawList();
+
+    // 1. Visual warning rings for detected Ground Effect / Delirium Bomb hazards.
+    if(dl&&b.avoidGroundEffects&&b.nHazard>0&&b.h&&b.h->render.world_to_screen){
+        float scale=(b.cachedScale>=1.f&&b.cachedScale<50.f)?b.cachedScale:10.87f;
+        for(int i=0;i<b.nHazard;++i){
+            const auto& hz=b.hazards[i];
+            float cx=0,cy=0,ex=0,ey=0;
+            if(!b.h->render.world_to_screen(hz.wx,hz.wy,hz.wz,&cx,&cy))continue;
+            float rPx=38.f;
+            if(b.h->render.world_to_screen(hz.wx+hz.radius*scale,hz.wy,hz.wz,&ex,&ey)){
+                float d=sqrtf((ex-cx)*(ex-cx)+(ey-cy)*(ey-cy));
+                if(d>=14.f&&d<=240.f)rPx=d;
+            }
+            dl->AddCircleFilled({cx,cy},rPx,IM_COL32(255,64,64,34),24);
+            dl->AddCircle({cx,cy},rPx,IM_COL32(255,88,88,165),24,1.6f);
+        }
+    }
+
+    // 2. Kiting / hazard evasion direction line during combat.
+    if(dl&&b.hasPlayerScreen&&b.hasKiteAim&&(b.needKite||b.inHazard)){
+        ImU32 kCol=b.inHazard?IM_COL32(255,110,90,190):IM_COL32(110,215,255,155);
+        dl->AddLine({b.playerScreenX,b.playerScreenY},{b.kiteAimX,b.kiteAimY},kCol,1.8f);
+        dl->AddCircleFilled({b.kiteAimX,b.kiteAimY},4.f,kCol,12);
+    }
+
+    if(!b.intent)return;
+    ImU32 col=b.intent==1?IM_COL32(255,152,89,255):
+              b.inHazard?IM_COL32(255,100,90,255):IM_COL32(98,231,203,255);
+    if(!marker(g,b.aimX,b.aimY,col)&&dl){
         dl->AddRectFilled({b.aimX-13,b.aimY-1},{b.aimX-5,b.aimY+1},col);
         dl->AddRectFilled({b.aimX+5,b.aimY-1},{b.aimX+13,b.aimY+1},col);
         dl->AddRectFilled({b.aimX-1,b.aimY-13},{b.aimX+1,b.aimY-5},col);
         dl->AddRectFilled({b.aimX-1,b.aimY+5},{b.aimX+1,b.aimY+13},col);
     }
-    if(b.intent==2&&b.hasPlayerScreen){
-        ImDrawList* dl=ImGui::GetBackgroundDrawList();
-        if(dl)dl->AddLine({b.playerScreenX,b.playerScreenY},{b.aimX,b.aimY},IM_COL32(98,231,203,115),1.5f);
+    if(b.intent==2&&b.hasPlayerScreen&&dl){
+        dl->AddLine({b.playerScreenX,b.playerScreenY},{b.aimX,b.aimY},IM_COL32(98,231,203,115),1.5f);
     }
 }
 
 // Compact live HUD window using POEFixer 366+ InfoWindow (native gear menu, lock,
 // detachable out-of-game placement, host-persisted position) with plain ImGui fallback.
 static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool armed,
-                          bool running,const char* holdReason,const char* runKeyName,
-                          const char* moveTag=nullptr){
+                          bool running,bool toggleMode,bool toggledOn,bool recentlyDodged,
+                          const char* holdReason,const char* runKeyName,const char* moveTag=nullptr){
     if(!showHud||!*showHud||!b.h)return;
     const int flags=ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoNav;
     bool hostBegan=false,plainBegan=false,visible=false;
@@ -119,19 +142,26 @@ static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool ar
 
     if(visible){
         ImVec4 pillCol=!armed?ImVec4(0.95f,0.35f,0.35f,1.f):
+                        recentlyDodged?ImVec4(0.98f,0.85f,0.30f,1.f):
                         running?ImVec4(0.32f,0.94f,0.55f,1.f):
                         holdReason?ImVec4(0.95f,0.72f,0.25f,1.f):
                         ImVec4(0.38f,0.86f,0.95f,1.f);
         const char* stateText=!armed?"DISARMED":
-                               running?(b.intent==1?"COMBAT":b.intent==2?"WALKING":"ACTIVE"):
-                               holdReason?"PAUSED":"READY";
-        if(running&&b.intent==2&&moveTag&&moveTag[0]){
+                               recentlyDodged?"DODGE ROLL":
+                               running?(b.intent==1?(b.needKite||b.inHazard?"KITING":"COMBAT"):
+                                        b.intent==2?(b.inHazard?"EVADING":"WALKING"):"ACTIVE"):
+                               holdReason?"PAUSED":"STANDBY";
+        if(running&&moveTag&&moveTag[0]){
             ImGui::TextColored(pillCol,"%s [%s]",stateText,moveTag);
         }else{
             ImGui::TextColored(pillCol,"%s",stateText);
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("[Hold %s]",runKeyName?runKeyName:"F8");
+        if(toggleMode){
+            ImGui::TextDisabled(toggledOn?"[ON - %s to stop]":"[Press %s]",runKeyName?runKeyName:"F8");
+        }else{
+            ImGui::TextDisabled("[Hold %s]",runKeyName?runKeyName:"F8");
+        }
 
         if(holdReason&&armed){
             ImGui::TextColored({0.95f,0.75f,0.32f,1.f},"%s",holdReason);
@@ -141,6 +171,10 @@ static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool ar
         if(b.inMap&&b.hasGoal){
             int cellDist=(int)sqrtf((float)dist(b.player,b.goal));
             ImGui::TextDisabled("%s (%d cells)",b.goalLabel(),cellDist);
+        }
+        if(b.inMap&&b.nHazard>0){
+            ImGui::TextColored(b.inHazard?ImVec4(1.f,0.38f,0.38f,1.f):ImVec4(0.95f,0.75f,0.35f,1.f),
+                "Hazards nearby: %d%s",b.nHazard,b.inHazard?" (AVOIDING!)":"");
         }
     }
 

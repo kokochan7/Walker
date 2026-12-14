@@ -1,7 +1,7 @@
 PASS shared Universal CRT heap imports (api-ms-win-crt-heap-l1-1-0.dll) and no legacy msvcrt dependency
 PASS Windows x64 COFF DLL exports (CreatePlugin, DestroyPlugin, PluginSDK_AttachHost, PluginSDK_BindImGui, PluginSDK_GetInfo)
 PASS Windows x64 Checks.cpp compilation clean
-PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.0.1
+PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.1.0
 PASS Grid builds 2x2 coarse & visited grids
 PASS Long path uses 2x2 coarse A*
 PASS 2x2 coarse A* detours wall rapidly
@@ -49,3 +49,30 @@ PASS Walker.ini & Space hotkey persist cleanly across reload
 PASS OnDisable unsubscribes all EventsService listeners
 
 SUMMARY: 46 passed, 0 failed
+
+PASS Defaults: Toggle-to-run=ON, WASD=ON, Kiting=ON, GroundEffects=ON, DodgeRoll=ON
+PASS Detected SDK v6 GroundEffect tail capability
+PASS Starts in standby before toggle press
+PASS Toggle-to-run: single F8 tap starts WASD movement & stays active after key release
+PASS Toggle-to-run: second F8 tap turns Walker OFF and immediately releases WASD keys
+PASS Combat detects close enemy within kiteRange and computes safe kite aim
+PASS Kite cell moves AWAY (left) from enemy on the right
+PASS WASD kiting holds 'A' (left) to create distance WHILE casting!
+PASS Simultaneous cast + WASD kiting fires 'Q' WITHOUT dropping held kiting WASD keys
+PASS Stops kiting cleanly when already at safe range (> kiteRange)
+PASS Click-to-Move stutter-steps away to kite cell between spell casts
+PASS Ignores friendly ConsecratedGround effect
+PASS Detects hostile IgnitedGround via SDK read_ground_effect and evades outward
+PASS WASD actively moves AWAY from IgnitedGround hazard
+PASS Detects DeliriumBomb entity as hazard
+PASS Auto Dodge Roll triggers Space with hardware scancode to escape Ground Effect
+PASS Dodge Roll cleanly releases Space key after hold duration
+PASS Dodge Roll respects dodgeCooldownMs (no spam)
+PASS Auto Dodge Roll triggers on enemy ActorAction telegraphed attack aimed at player
+PASS Auto Dodge Roll triggers on HP+ES burst damage (>= 12%)
+PASS Entering Hideout safely turns Toggle OFF without disarming Walker
+PASS Re-toggled ON after returning to map
+PASS Emergency Stop turns Toggle OFF, disarms, and releases all keys
+PASS Walker.ini persists toggleMode, kiteRange, dodgeKey, and dodgeCooldownMs
+
+SUMMARY: 24 passed, 0 failed
