@@ -1,0 +1,25 @@
+name: Publish Walker 2.0.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-2.0.0.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo '760558b82b2b89ebea3a4449117d118a33b9d9453434a76d7225cea24f90b357  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo 'ae918d54254d3114aa98bdcd8eaa5dc90cc99102664cbfc3b5305db626ecc503  Walker.dll' | sha256sum -c -
+          gh release create v2.0.0 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 2.0.0' --notes 'Walker 2.0.0 fixes the hold-to-run input bugs (auto-disarm on focus/clicks/area changes, Separate Menu Window blocking, dropped 0 ms taps, missing scan codes, DPI rect rejection, AltRadar/Map* hard-locks, and off-screen waypoint stalls) and utilizes the full POEFixer SDK v6 surface (AreaGraph rooms, hierarchical 2x2 coarse A* with 1x1 fine fallback, bulk height-grid cache, ActorAction/ActiveSkill awareness, EventsService, Host Automation & death_screen guards, Large Map/Minimap route overlay, and host InfoWindow HUD). Close POEFixer and extract Walker.zip beside Fixer.exe, replacing Plugins/Walker/Walker.dll, or update via Plugins -> Add from GitHub. Confirm WALKER 2.0.0 in Settings.'
