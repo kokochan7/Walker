@@ -2,7 +2,8 @@
 #include "Logic.h"
 #include "Hotkeys.h"
 #include "Marker.h"
-static constexpr char version[]="1.0.3";
+
+static constexpr char version[]="2.0.0";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -16,70 +17,285 @@ struct PluginV6 {
     virtual void SaveSettings()=0;
     virtual bool WantsOverlay()const=0;
 };
-static bool down(int k){return (GetAsyncKeyState(k)&0x8000)!=0;}
-static bool blocked(int halt){
-    return down(halt)||down(0x1b)||down(13)||down(9)||down(16)||down(17)||down(18)||
-           down(0x5b)||down(0x5c)||down(1)||down(2);
+
+static inline bool keyDown(int k){return k>0&&(GetAsyncKeyState(k)&0x8000)!=0;}
+
+// Temporary user-input blockers (mouse clicks, modifiers, chat/menu keys).
+// Never permanently disarms Walker — simply pauses synthetic input until released.
+static inline bool userInputBusy(const Hotkeys& bind){
+    static const int kBlock[]={0x1b,0x0d,0x09,0x11,0x12,0x5b,0x5c,0x01,0x02};
+    for(int k:kBlock){
+        if(k!=bind.run&&keyDown(k))return true;
+    }
+    return false;
 }
-static bool focused(const SnapshotAbi& s){
+
+static inline bool focused(const SnapshotAbi& s){
+    if(!s.game_window||!s.process_id)return false;
+    HWND fg=GetForegroundWindow();
+    if(!fg)return false;
+    if(fg==s.game_window)return true;
     DWORD pid=0;
-    return s.game_window&&s.game_window==GetForegroundWindow()&&
-        GetWindowThreadProcessId(s.game_window,&pid)&&pid==s.process_id&&pid;
+    return GetWindowThreadProcessId(fg,&pid)&&pid==s.process_id;
 }
-static bool packet(const Logic& b,int key,const Hotkeys& bind){
-    const auto& s=b.snap;
-    RGRect rect{};RGPoint offset{};
-    if(!focused(s)||!GetClientRect(s.game_window,&rect)||!ClientToScreen(s.game_window,&offset)
-        ||rect.r!=s.screen_width||rect.b!=s.screen_height||!b.safePoint(b.aimX,b.aimY))return false;
-    int w=GetSystemMetrics(78),h=GetSystemMetrics(79);
-    int x=offset.x+int(b.aimX)-GetSystemMetrics(76),y=offset.y+int(b.aimY)-GetSystemMetrics(77);
-    if(x<0||y<0||x>=w||y>=h)return false;
-    RGInput input[3]={};
-    input[0].m.x=long((65536LL*x+32768)/w);input[0].m.y=long((65536LL*y+32768)/h);
-    input[0].m.flags=0xC001;
-    input[1].type=input[2].type=1;
-    input[1].k.key=input[2].k.key=(unsigned short)key;input[2].k.flags=2;
-    if(blocked(bind.halt)||down(key)||!down(bind.run)||b.h->game.is_menu_visible()||!focused(s))return false;
-    unsigned sent=SendInput(3,input,sizeof(RGInput));
-    if(sent==2)SendInput(1,&input[2],sizeof(RGInput));
-    return sent==3;
-}
-struct Walker final:PluginV6 {
+
+// Non-blocking, DPI-safe Win32 SendInput driver with real hardware scan codes
+// and proper key-hold duration (fixes dropped 0ms taps and DPI rect mismatches).
+struct InputDriver {
+    int heldMoveKey=0;
+    int pulsedKey=0;
+    U64 pulseReleaseAt=0;
+    U64 lastMouseAt=0;
+    unsigned sentCount=0;
+
+    static unsigned short scanOf(int vk){
+        return (unsigned short)MapVirtualKeyW((unsigned)vk,0); // MAPVK_VK_TO_VSC
+    }
+
+    static bool sendKeyEvent(int vk,bool up){
+        if(vk<=0)return false;
+        RGInput in{};
+        in.type=1; // INPUT_KEYBOARD
+        in.k.key=(unsigned short)vk;
+        in.k.scan=scanOf(vk);
+        in.k.flags=up?2u:0u; // KEYEVENTF_KEYUP = 2
+        return SendInput(1,&in,sizeof(RGInput))==1;
+    }
+
+    static bool toVirtualScreen(const SnapshotAbi& s,float aimX,float aimY,long& dx,long& dy){
+        RGRect rect{};RGPoint offset{};
+        if(!GetClientRect(s.game_window,&rect)||!ClientToScreen(s.game_window,&offset))return false;
+        int cw=int(rect.r-rect.l),ch=int(rect.b-rect.t);
+        if(cw<=0||ch<=0||s.screen_width<=0||s.screen_height<=0)return false;
+        // Scale proportionally when Windows DPI scaling or borderless sizing differs from snapshot size.
+        float sx=aimX*(float(cw)/float(s.screen_width));
+        float sy=aimY*(float(ch)/float(s.screen_height));
+        int vx=GetSystemMetrics(76),vy=GetSystemMetrics(77); // SM_X/YVIRTUALSCREEN
+        int vw=GetSystemMetrics(78),vh=GetSystemMetrics(79); // SM_CX/CYVIRTUALSCREEN
+        if(vw<=1||vh<=1)return false;
+        int px=int(offset.x)+int(sx+0.5f)-vx;
+        int py=int(offset.y)+int(sy+0.5f)-vy;
+        if(px<0||py<0||px>=vw||py>=vh)return false;
+        dx=long((65536LL*px+32768)/vw);
+        dy=long((65536LL*py+32768)/vh);
+        return true;
+    }
+
+    void service(U64 now){
+        if(pulsedKey&&now>=pulseReleaseAt){
+            sendKeyEvent(pulsedKey,true);
+            pulsedKey=0;pulseReleaseAt=0;
+        }
+    }
+
+    void releaseMove(){
+        if(heldMoveKey){
+            sendKeyEvent(heldMoveKey,true);
+            heldMoveKey=0;
+        }
+    }
+
+    void releaseAll(){
+        if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
+        releaseMove();
+    }
+
+    // Cast a skill: move cursor + press key down with hardware scancode, release after holdMs.
+    bool castSkill(const SnapshotAbi& s,float aimX,float aimY,int key,int holdMs,U64 now){
+        releaseMove();
+        if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
+        long dx=0,dy=0;
+        if(!toVirtualScreen(s,aimX,aimY,dx,dy))return false;
+        RGInput batch[2]={};
+        batch[0].type=0; // INPUT_MOUSE
+        batch[0].m.x=dx;batch[0].m.y=dy;
+        batch[0].m.flags=0xC001; // MOVE | VIRTUALDESK | ABSOLUTE
+        batch[1].type=1; // INPUT_KEYBOARD
+        batch[1].k.key=(unsigned short)key;
+        batch[1].k.scan=scanOf(key);
+        batch[1].k.flags=0;
+        unsigned sent=SendInput(2,batch,sizeof(RGInput));
+        if(sent<2)return false;
+        pulsedKey=key;
+        pulseReleaseAt=now+(U64)high(16,holdMs);
+        lastMouseAt=now;
+        ++sentCount;
+        return true;
+    }
+
+    // Move smoothly: either continuously hold the Move key while steering cursor, or pulse-tap.
+    bool walkTo(const SnapshotAbi& s,float aimX,float aimY,int moveKey,bool holdMode,int holdMs,U64 now){
+        if(pulsedKey)return true; // finish current cast pulse first
+        long dx=0,dy=0;
+        if(!toVirtualScreen(s,aimX,aimY,dx,dy))return false;
+
+        if(holdMode){
+            if(heldMoveKey!=moveKey){
+                releaseMove();
+                RGInput batch[2]={};
+                batch[0].type=0;
+                batch[0].m.x=dx;batch[0].m.y=dy;batch[0].m.flags=0xC001;
+                batch[1].type=1;
+                batch[1].k.key=(unsigned short)moveKey;
+                batch[1].k.scan=scanOf(moveKey);
+                batch[1].k.flags=0;
+                if(SendInput(2,batch,sizeof(RGInput))<2)return false;
+                heldMoveKey=moveKey;
+                lastMouseAt=now;
+                ++sentCount;
+                return true;
+            }
+            if(now-lastMouseAt>=30){
+                RGInput mv{};
+                mv.type=0;mv.m.x=dx;mv.m.y=dy;mv.m.flags=0xC001;
+                if(SendInput(1,&mv,sizeof(RGInput))<1)return false;
+                lastMouseAt=now;
+                ++sentCount;
+            }
+            return true;
+        }
+
+        // Interval tap mode (real hold duration).
+        RGInput batch[2]={};
+        batch[0].type=0;batch[0].m.x=dx;batch[0].m.y=dy;batch[0].m.flags=0xC001;
+        batch[1].type=1;batch[1].k.key=(unsigned short)moveKey;batch[1].k.scan=scanOf(moveKey);
+        if(SendInput(2,batch,sizeof(RGInput))<2)return false;
+        pulsedKey=moveKey;
+        pulseReleaseAt=now+(U64)high(24,holdMs);
+        lastMouseAt=now;
+        ++sentCount;
+        return true;
+    }
+};
+
+struct Walker final : PluginV6 {
     Logic b{};
-    ImGuiContext* gui=nullptr;
-    char dir[1400]={};
-    int primary=16,secondary=0,move=19,delay=450,moveDelay=220;
+    WalkerConfig cfg{};
     Hotkeys bind{};
+    InputDriver input{};
+
+    ImGuiContext* gui=nullptr;
+    ImGuiContext* settingsGui=nullptr;
+    ImGuiContext* overlayGui=nullptr;
+    char dir[1400]={};
+
+    // Host event subscriptions (EventsServiceAbi)
+    uint64_t areaEventTok=0;
+    uint64_t detachEventTok=0;
+    volatile int detachedFlag=0;
+
     int capture=0;
     const char* note=nullptr;
-    bool armed=false,preview=true,released=false,second=false,live=false;
-    U64 next=0,lastFrame=0,lastTick=0,progressAt=0,stamp=0,stampAt=0,settingsUntil=0;
+    const char* holdReason=nullptr;
+    bool armed=true,released=true,second=false,live=false,runningNow=false;
+    U64 nextCastAt=0,nextMoveAt=0,lastLogicTick=0,progressAt=0,stamp=0,stampAt=0,settingsUntil=0;
     Cell anchor{};
-    int lastIntent=0;unsigned lastId=0;
-    const char* fault=nullptr;
+    unsigned stallCount=0;
+
     const char* GetName()const override {return "Walker";}
-    void stop(const char* why=nullptr){
-        armed=released=second=false;lastIntent=0;lastId=0;progressAt=0;next=0;fault=why;
+
+    void syncLogicConfig(){
+        b.radius=cfg.radius;
+        b.look=cfg.look;
+        b.navMode=cfg.navMode;
+        b.endgameOnly=cfg.endgameOnly;
     }
+
+    void disarm(const char* why=nullptr){
+        input.releaseAll();
+        armed=false;runningNow=false;second=false;progressAt=0;
+        nextCastAt=nextMoveAt=0;
+        holdReason=why;
+    }
+
+    void pauseTick(const char* why){
+        input.releaseAll();
+        runningNow=false;
+        progressAt=0;
+        holdReason=why;
+    }
+
     void reload(){
-        stop();b.reset();
-        b.status=b.targets.load(dir)?"Waiting for map":"AltRadar configuration unavailable";
+        input.releaseAll();
+        b.reset();
+        syncLogicConfig();
+        b.targets.load(dir);
+        b.status=b.targets.altRadarLoaded?"Ready (AltRadar rules loaded)":"Ready (built-in & SDK room rules)";
     }
+
+    static void onAreaChangeEvent(void* ud){
+        auto* self=static_cast<Walker*>(ud);
+        if(self)self->b.areaDirty=true;
+    }
+    static void onGameDetachedEvent(void* ud){
+        auto* self=static_cast<Walker*>(ud);
+        if(self)self->detachedFlag=1;
+    }
+
+    void subscribeEvents(){
+        if(!b.h||!b.h->events.subscribe)return;
+        if(!areaEventTok)areaEventTok=b.h->events.subscribe(PSDK_EVENT_AREA_CHANGE,onAreaChangeEvent,this);
+        if(!detachEventTok)detachEventTok=b.h->events.subscribe(PSDK_EVENT_GAME_DETACHED,onGameDetachedEvent,this);
+    }
+
+    void unsubscribeEvents(){
+        if(!b.h||!b.h->events.unsubscribe){areaEventTok=detachEventTok=0;return;}
+        if(areaEventTok){b.h->events.unsubscribe(areaEventTok);areaEventTok=0;}
+        if(detachEventTok){b.h->events.unsubscribe(detachEventTok);detachEventTok=0;}
+    }
+
     void OnEnable(bool)override{
         if(gui)ImGui::SetCurrentContext(gui);
         if(!b.h)return;
         if(!b.route)b.route=(Route*)calloc(1,sizeof(Route));
-        if(!b.route){fault="Unable to reserve path memory";return;}
-        bind.load(dir);capture=0;note=nullptr;
-        b.radius=65;b.look=24;live=true;lastFrame=lastTick=stamp=stampAt=0;reload();
+        if(!b.route){holdReason="Unable to reserve path memory";return;}
+        b.detectCapabilities();
+        bind.load(dir);
+        cfg.load(dir);
+        syncLogicConfig();
+        capture=0;note=nullptr;holdReason=nullptr;
+        armed=true;released=true;runningNow=false;
+        live=true;lastLogicTick=stamp=stampAt=0;detachedFlag=0;stallCount=0;
+        subscribeEvents();
+        reload();
+        b.logInfo("Walker 2.0.0 enabled");
     }
+
     void OnDisable()override{
-        stop();b.reset();free(b.route);b.route=nullptr;live=false;
+        input.releaseAll();
+        unsubscribeEvents();
+        if(live)SaveSettings();
+        b.reset();
+        free(b.route);b.route=nullptr;
+        live=false;runningNow=false;
     }
+
     ~Walker()override{OnDisable();}
     bool WantsOverlay()const override{return true;}
-    void SaveSettings()override{} // Session-only. Never persist an armed state.
-    bool validKeys()const{return bind.valid('A'+primary,secondary?'A'+secondary-1:0,'A'+move);}
+
+    void SaveSettings()override{
+        if(!dir[0])return;
+        cfg.save(dir);
+        bind.save(dir);
+    }
+
+    bool validKeys()const{
+        return bind.valid('A'+cfg.primary,cfg.secondary?'A'+cfg.secondary-1:0,'A'+cfg.move);
+    }
+
+    static void beginCard(const char* id){
+        const ImGuiStyle& s=ImGui::GetStyle();
+        ImVec4 bg=s.Colors[ImGuiCol_ChildBg];
+        if(bg.w<=0.f)bg={s.Colors[ImGuiCol_WindowBg].x,s.Colors[ImGuiCol_WindowBg].y,s.Colors[ImGuiCol_WindowBg].z,0.55f};
+        ImGui::PushStyleColor(ImGuiCol_ChildBg,bg);
+        ImGui::PushStyleColor(ImGuiCol_Border,s.Colors[ImGuiCol_TableBorderLight]);
+        ImGui::BeginChild(id,{0.f,0.f},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_AlwaysUseWindowPadding);
+    }
+    static void endCard(){
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
+    }
+
     void hotkeyPanel(){
         if(capture){
             int k=Hotkeys::pressed();
@@ -89,140 +305,394 @@ struct Walker final:PluginV6 {
                     if(capture==1)bind.run=k;else bind.halt=k;
                     if(!validKeys()){
                         bind=old;note="Key already used. Choose a different key.";
-                    }else note="Keys changed. Use Save hotkeys to keep them.";
+                    }else{
+                        bind.save(dir);
+                        note="Hotkey updated and saved.";
+                    }
                 }else note="Binding cancelled.";
-                capture=0;stop();
+                capture=0;
+                input.releaseAll();
             }
         }
-        char a[12],bkey[12];
-        if(ImGui::Button("Hold to run")){stop();capture=1;note=nullptr;}
+        char a[16],bkey[16];
+        if(ImGui::Button("Hold to run###btnRun")){input.releaseAll();capture=1;note=nullptr;}
         ImGui::SameLine();ImGui::TextUnformatted(capture==1?"Press key...":Hotkeys::label(bind.run,a));
-        ImGui::SameLine();
-        if(ImGui::Button("Emergency stop")){stop();capture=2;note=nullptr;}
+        ImGui::SameLine(0.f,18.f);
+        if(ImGui::Button("Emergency stop###btnStop")){input.releaseAll();capture=2;note=nullptr;}
         ImGui::SameLine();ImGui::TextUnformatted(capture==2?"Press key...":Hotkeys::label(bind.halt,bkey));
-        if(ImGui::Button("Reset hotkeys")){stop();capture=0;bind=Hotkeys{};note="Defaults restored for this session.";}
-        ImGui::SameLine();
-        if(ImGui::Button("Save hotkeys")){
-            stop();capture=0;
-            note=!validKeys()?"Resolve duplicate bindings first.":
-                (bind.save(dir)?"Saved run and stop keys.":"Could not save WalkerHotkeys.ini.");
+        if(ImGui::Button("Reset hotkeys###btnResetHk")){
+            input.releaseAll();capture=0;bind=Hotkeys{};bind.save(dir);
+            note="Default hotkeys (F8 / F10) restored.";
         }
-        if(capture)ImGui::TextUnformatted("F1-F12, A-Z, digits, numpad or mouse 3-5. Esc cancels.");
-        else if(note)ImGui::TextUnformatted(note);
+        ImGui::SameLine();
+        if(ImGui::Button("Save settings###btnSave")){
+            capture=0;
+            note=!validKeys()?"Resolve duplicate bindings first.":
+                ((cfg.save(dir)&&bind.save(dir))?"Settings & hotkeys saved.":"Could not write INI files.");
+        }
+        if(capture)ImGui::TextDisabled("F1-F12, A-Z, 0-9, Numpad, Space, `, CapsLock, or Mouse 3-5. Esc cancels.");
+        else if(note)ImGui::TextColored({.38f,.91f,.75f,1},"%s",note);
     }
+
     void DrawSettings()override{
         if(!gui)return;
         ImGui::SetCurrentContext(gui);
+        settingsGui=gui;
         settingsUntil=GetTickCount64()+200;
-        ImGui::TextColored({.38f,.91f,.75f,1},"WALKER %s    /    ENDGAME",version);
-        if(!b.h){ImGui::TextUnformatted("Incompatible host. SDK v6 with area IDs required.");return;}
+
+        ImGui::TextColored({.38f,.91f,.75f,1},"WALKER %s",version);
+        ImGui::SameLine();
+        ImVec4 stateCol=!armed?ImVec4(0.95f,0.35f,0.35f,1.f):
+                         runningNow?ImVec4(0.32f,0.94f,0.55f,1.f):
+                         holdReason?ImVec4(0.95f,0.72f,0.25f,1.f):
+                         ImVec4(0.38f,0.86f,0.95f,1.f);
+        ImGui::TextColored(stateCol,"  [%s]",
+            !armed?"DISARMED":runningNow?"RUNNING":holdReason?"HOLDING STILL":"READY");
+
+        if(!b.h){ImGui::TextUnformatted("Incompatible host. POEFixer SDK v6 required.");return;}
         if(!live){ImGui::TextUnformatted("Enable the plugin first.");return;}
-        ImGui::Text("AltRadar    %d boss rules    |    %s",b.targets.count,b.area[0]?b.area:"No active map");
-        ImGui::Text("Terrain    %d locations   /   %d matches",b.tiles,b.matched);
-        if(b.hasGoal)ImGui::Text("%s    %d, %d",b.checkpoint?"Checkpoint":"Boss tile",b.goal.x,b.goal.y);
-        if(ImGui::Button("Reload AltRadar rules"))reload();
-        ImGui::SameLine();ImGui::Checkbox("Preview marker",&preview);
+
+        // --- Status & Control Card ---
+        beginCard("##walkerStatus");
+        char runLbl[16],stopLbl[16];
+        Hotkeys::label(bind.run,runLbl);
+        Hotkeys::label(bind.halt,stopLbl);
+        if(!validKeys()){
+            ImGui::TextColored({1,.45f,.35f,1},"Duplicate key binding detected — choose distinct keys below.");
+        }else{
+            if(ImGui::Checkbox("Enable Walker (hold run key in game)###armed",&armed)){
+                if(!armed)disarm("Disarmed in settings");
+                else holdReason=nullptr;
+            }
+        }
+        ImGui::TextDisabled("Hold %s in game to run. Release to stop immediately. %s disarms.",runLbl,stopLbl);
+        ImGui::Text("Area: %s%s%s",
+            b.areaName[0]?b.areaName:(b.area[0]?b.area:"Not in playable area"),
+            b.area[0]?"  (":"", b.area[0]?b.area:"");
+        if(b.area[0]){ImGui::SameLine(0.f,0.f);ImGui::TextUnformatted(")");}
+        if(b.status)ImGui::Text("Status: %s",b.status);
+        if(holdReason&&armed)ImGui::TextColored({1,.74f,.32f,1},"Paused: %s",holdReason);
+        if(b.hasGoal)ImGui::Text("Goal: %s  (%d, %d)",b.goalLabel(),b.goal.x,b.goal.y);
+        endCard();
+        ImGui::Spacing();
+
+        // --- Combat & Keys Card ---
+        bool changed=false;
+        beginCard("##walkerCombat");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Combat & Skills");
         ImGui::Separator();
         const char* keys="A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0";
-        bool change=ImGui::Combo("Primary spell",&primary,keys);
-        change|=ImGui::Combo("Second spell",&secondary,"Off\0A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0");
-        change|=ImGui::Combo("Move only",&move,keys);
-        change|=ImGui::SliderInt("Range in grid cells",&b.radius,12,125);
-        change|=ImGui::SliderInt("Cast interval",&delay,150,2500,"%d ms");
-        change|=ImGui::SliderInt("Walk interval",&moveDelay,150,600,"%d ms");
-        change|=ImGui::SliderInt("Look ahead",&b.look,8,42,"%d cells");
-        if(change){b.radius=high(12,low(125,b.radius));b.look=high(8,low(42,b.look));delay=high(150,low(2500,delay));moveDelay=high(150,low(600,moveDelay));stop();}
+        const char* optKeys="Off\0A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0";
+        const char* slotItems="Auto / None\0Slot 0\0Slot 1\0Slot 2\0Slot 3\0Slot 4\0Slot 5\0Slot 6\0Slot 7\0Slot 8\0Slot 9\0Slot 10\0Slot 11\0Slot 12\0";
+        changed|=ImGui::Combo("Primary spell###primary",&cfg.primary,keys);
+        changed|=ImGui::Combo("Second spell###secondary",&cfg.secondary,optKeys);
+        changed|=ImGui::Combo("Move only###move",&cfg.move,keys);
+        int pSlotUi=cfg.primarySlot+1;
+        if(ImGui::Combo("Primary bar slot (cooldown check)###pslot",&pSlotUi,slotItems)){cfg.primarySlot=pSlotUi-1;changed=true;}
+        if(cfg.secondary>0){
+            int sSlotUi=cfg.secondarySlot+1;
+            if(ImGui::Combo("Second bar slot (cooldown check)###sslot",&sSlotUi,slotItems)){cfg.secondarySlot=sSlotUi-1;changed=true;}
+        }
+        changed|=ImGui::SliderInt("Combat range###radius",&cfg.radius,12,140,"%d cells");
+        changed|=ImGui::SliderInt("Cast interval###delay",&cfg.delay,80,2500,"%d ms");
+        changed|=ImGui::SliderInt("Key hold duration###holdMs",&cfg.castHoldMs,16,120,"%d ms");
+        changed|=ImGui::Checkbox("Wait for cast animation (SDK ActorAction)###waitCast",&cfg.waitForCast);
+        endCard();
+        ImGui::Spacing();
+
+        // --- Navigation & Pathfinding Card ---
+        beginCard("##walkerNav");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Navigation & Pathfinding");
+        ImGui::Separator();
+        const char* modes="Auto (Boss -> Monsters -> Explore)\0Boss Rush Only\0Clear Monsters & Explore\0Combat Assist Only\0";
+        changed|=ImGui::Combo("Navigation mode###navMode",&cfg.navMode,modes);
+        changed|=ImGui::Checkbox("Smooth continuous move-key hold###holdMove",&cfg.holdToMove);
+        if(!cfg.holdToMove){
+            changed|=ImGui::SliderInt("Walk tap interval###moveDelay",&cfg.moveDelay,80,600,"%d ms");
+        }
+        changed|=ImGui::SliderInt("Path look ahead###look",&cfg.look,8,48,"%d cells");
+        changed|=ImGui::Checkbox("Restrict to endgame maps only (Map*)###endgameOnly",&cfg.endgameOnly);
+        if(ImGui::Button("Reload rules & reset route###reload")){reload();}
+        endCard();
+        ImGui::Spacing();
+
+        // --- Hotkeys & Overlay Card ---
+        beginCard("##walkerHotkeys");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Hotkeys & Overlay");
         ImGui::Separator();
         hotkeyPanel();
-        if(capture)return;
-        if(!validKeys())ImGui::TextUnformatted("Choose distinct keys.");
-        else if(b.targets.count>0){
-            if(ImGui::Checkbox("Enable input for this session",&armed)){
-                bool want=armed;stop();armed=want;
+        ImGui::Separator();
+        changed|=ImGui::Checkbox("Target crosshair###preview",&cfg.preview);
+        ImGui::SameLine();
+        changed|=ImGui::Checkbox("Route on map###mapRoute",&cfg.mapRoute);
+        ImGui::SameLine();
+        changed|=ImGui::Checkbox("Compact status HUD###showHud",&cfg.showHud);
+        endCard();
+        ImGui::Spacing();
+
+        // --- Diagnostics Card ---
+        if(ImGui::CollapsingHeader("Diagnostics & SDK Telemetry###diag")){
+            beginCard("##walkerDiag");
+            ImGui::Text("SDK v6 Services: Rooms=%s  ActorAction=%s  Pathfinding=%s  HeightGrid=%s",
+                b.sdkHasRooms?"ON":"off",b.sdkHasActorAction?"ON":"off",
+                b.sdkHasPathfinding?"ON":"off",b.sdkHasHeightGrid?"ON":"off");
+            ImGui::Text("SDK Guards: HostAuto=%s (%s)  UiFind=%s  InfoWindow=%s",
+                b.sdkHasHostAuto?"ON":"off",b.hostAutoActive?"ACTIVE":"idle",
+                b.sdkHasUiFind?"ON":"off",b.sdkHasInfoWindow?"ON":"off");
+            ImGui::Text("Rules: AltRadar=%d tiles  RoomRules=%d  |  AreaRooms=%d (%d boss)  Tiles=%d (%d boss)",
+                b.targets.count,b.targets.roomCount,b.roomsTotal,b.roomsMatched,b.tiles,b.matched);
+            ImGui::Text("Player: grid=(%d,%d)  anim=%d  casting=%s  moving=%s  pathNodes=%d  barSkills=%d",
+                b.player.x,b.player.y,b.playerAnimId,
+                b.playerUsingAbility?"yes":"no",b.playerMoving?"yes":"no",
+                b.gamePathNodes,b.barSkillCount);
+            ImGui::Text("Route: state=%d  mode=%s  nodes=%d  sentInputs=%u  stalls=%u",
+                b.route?b.route->state:0,
+                (b.route&&b.route->coarseMode)?"2x2-coarse":"1x1-fine",
+                b.route?b.route->pathCount():0,input.sentCount,stallCount);
+            if(b.barSkillCount>0){
+                ImGui::Separator();
+                ImGui::TextDisabled("Skill Bar Slots:");
+                for(int i=0;i<16;++i){
+                    if(!b.barSlots[i].valid)continue;
+                    ImGui::Text("  Slot %d: %s  [%s]",i,
+                        b.barSlots[i].name[0]?b.barSlots[i].name:"(unnamed)",
+                        b.isSkillSlotReady(i)?"ready":"cooldown/unusable");
+                }
             }
-        }else ImGui::TextUnformatted("Check the sibling AltRadar folder, then reload.");
-        char a[12],z[12];
-        ImGui::Text("Close menu. Hold %s to run. %s disarms.",Hotkeys::label(bind.run,a),Hotkeys::label(bind.halt,z));
-        ImGui::TextUnformatted("Release the run key before chat or panels.");
-        if(b.status)ImGui::Text("Last status    %s",b.status);
-        ImGui::TextUnformatted("Requires prior approval from Grinding Gear Games.");
-        if(fault)ImGui::TextColored({1,.69f,.34f,1},"%s",fault);
+            endCard();
+        }
+
+        if(changed){
+            cfg.clamp();
+            syncLogicConfig();
+            SaveSettings();
+        }
     }
+
+    int chooseCastKey(){
+        bool pReady=b.isSkillSlotReady(cfg.primarySlot);
+        bool sEnabled=cfg.secondary>0;
+        bool sReady=sEnabled&&b.isSkillSlotReady(cfg.secondarySlot);
+        if(sEnabled&&second&&sReady)return 'A'+cfg.secondary-1;
+        if(pReady)return 'A'+cfg.primary;
+        if(sReady)return 'A'+cfg.secondary-1;
+        return 0; // both mapped skills on cooldown
+    }
+
     void tick(U64 now){
-        if(armed&&down(bind.halt))stop("Emergency stop");
-        if(!b.h||!live||!b.targets.count)return;
+        // Always service timed key releases first so no key is ever left stuck down!
+        input.service(now);
+
+        if(detachedFlag){
+            detachedFlag=0;
+            input.releaseAll();
+            b.reset();
+            holdReason="Game detached";
+            return;
+        }
+
+        if(armed&&keyDown(bind.halt)){
+            disarm("Disarmed by emergency stop");
+            return;
+        }
+        if(!b.h||!live)return;
+
         b.h->game.get_snapshot(&b.snap);
-        if(b.inMap&&b.zone!=b.snap.area_change_counter){b.reset();stop("Changed area");}
-        bool hold=down(bind.run);
-        if(!hold){released=true;second=false;progressAt=0;}
-        if(now<settingsUntil||b.h->game.is_menu_visible()){
-            released=false;b.intent=lastIntent=0;progressAt=0;return;
+
+        // Area change: release held keys & reset route cleanly, NEVER disarm Walker!
+        if(b.inMap&&(b.areaDirty||b.zone!=b.snap.area_change_counter)){
+            input.releaseAll();
+            b.reset();
+            progressAt=0;
         }
-        capture=0;
-        if(!b.active()||!focused(b.snap)||blocked(bind.halt)){
-            if(armed)stop("Paused or focus changed");
-            b.intent=lastIntent=0;return;
+
+        bool hold=keyDown(bind.run);
+        if(!hold){
+            released=true;
+            second=false;
+            progressAt=0;
+            input.releaseMove();
         }
+
+        // Handle menu visibility cleanly for BOTH overlay menu and Separate Menu Window (366+):
+        // - In Separate Menu Window mode (settingsGui && overlayGui && settingsGui != overlayGui):
+        //   only block when the game window loses foreground focus (user clicked the menu window).
+        // - In overlay menu mode (or before Settings was opened): pause while menu is visible.
+        bool separateMenu=(settingsGui!=nullptr&&overlayGui!=nullptr&&settingsGui!=overlayGui);
+        bool overlayMenuBlocking=!separateMenu&&(now<settingsUntil||b.h->game.is_menu_visible()!=0);
+        if(capture||overlayMenuBlocking){
+            released=false;
+            pauseTick(capture?"Capturing hotkey":"Menu open");
+            return;
+        }
+
+        if(!armed){
+            input.releaseAll();
+            runningNow=false;
+            return;
+        }
+
+        if(!validKeys()){
+            pauseTick("Duplicate key bindings");
+            return;
+        }
+
+        // Snapshot freshness check (resumes automatically after loading screens).
         if(stamp!=b.snap.last_update_time){stamp=b.snap.last_update_time;stampAt=now;}
-        if(stamp&&now-stampAt>500){
-            if(armed)stop("Snapshot stopped updating");
-            b.status="Waiting for fresh data";b.intent=lastIntent=0;return;
+        if(stamp&&now-stampAt>1500){
+            pauseTick("Waiting for game snapshot");
+            return;
         }
-        if(lastFrame&&now-lastFrame>350){lastIntent=0;released=!hold;progressAt=0;}
-        lastFrame=now;
-        if(now-lastTick<38)return;
-        lastTick=now;
-        b.update(now);
-        bool stable=b.intent&&b.intent==lastIntent&&lastId==b.aimId;
-        lastId=b.aimId;lastIntent=b.intent;
-        if(b.intent!=2)progressAt=0;
-        if(!armed||!released||!hold||!stable||now<next||!validKeys())return;
-        if(GetTickCount64()-now>75){stop("Slow frame");return;}
+
+        // Adaptive tick cadence: 24ms (~40Hz) while actively running, 100ms (~10Hz) when idle.
+        U64 cadence=hold?24:100;
+        if(now-lastLogicTick>=cadence){
+            lastLogicTick=now;
+            b.update(now,hold);
+        }
+
+        if(b.hostAutoActive){
+            pauseTick("POEFixer automation active");
+            return;
+        }
+        if(!b.active()){
+            pauseTick(b.status);
+            return;
+        }
+        if(!focused(b.snap)){
+            pauseTick("Game window not focused");
+            return;
+        }
+        if(userInputBusy(bind)){
+            pauseTick("User input / modifier held");
+            return;
+        }
+
+        holdReason=nullptr;
+
+        if(!hold||!released){
+            runningNow=false;
+            return;
+        }
+
+        runningNow=true;
+
+        if(b.intent==1){
+            // Combat: release movement key, respect ActorAction animation & cast delay.
+            progressAt=0;
+            input.releaseMove();
+            if(now<nextCastAt)return;
+            if(cfg.waitForCast&&b.playerUsingAbility&&now<nextCastAt+250)return;
+            int castKey=chooseCastKey();
+            if(!castKey)return;
+            if(input.castSkill(b.snap,b.aimX,b.aimY,castKey,cfg.castHoldMs,now)){
+                if(cfg.secondary>0)second=!second;
+                nextCastAt=now+(U64)cfg.delay;
+            }
+            return;
+        }
+
         if(b.intent==2){
-            if(!progressAt||dist(anchor,b.player)>9){anchor=b.player;progressAt=now;}
-            else if(now-progressAt>=2300){stop("Movement stalled");b.route->reset();return;}
+            // Movement stall detection & automatic recovery (never disarms!).
+            if(!progressAt||dist(anchor,b.player)>7*7){
+                anchor=b.player;progressAt=now;
+            }else if(now-progressAt>=1800){
+                ++stallCount;
+                input.releaseMove();
+                b.recoverFromStall();
+                progressAt=now;
+                return;
+            }
+            int moveKey='A'+cfg.move;
+            if(!cfg.holdToMove&&now<nextMoveAt)return;
+            if(input.walkTo(b.snap,b.aimX,b.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+                if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
+            }
+            return;
         }
-        int key='A'+(b.intent==2?move:(second&&secondary?secondary-1:primary));
-        if(!packet(b,key,bind)){stop("Input paused. Check bindings and game focus.");return;}
-        if(b.intent==1)second=!second;
-        next=now+(b.intent==2?moveDelay:delay);
+
+        // Intent == 0 (arrived / planning / no target): release movement key.
+        input.releaseMove();
+        progressAt=0;
     }
+
     void DrawUI()override{
         if(!live||!b.h||!gui)return;
         ImGui::SetCurrentContext(gui);
-        tick(GetTickCount64());
-        if(GetTickCount64()<settingsUntil||!preview||!b.intent||!b.active()||!b.inMap||b.h->game.is_menu_visible())return;
-        marker(gui,b.aimX,b.aimY,b.intent==1?IM_COL32(255,152,89,255):IM_COL32(98,231,203,255));
+        overlayGui=gui;
+        U64 now=GetTickCount64();
+        tick(now);
+
+        bool separateMenu=(settingsGui!=nullptr&&overlayGui!=nullptr&&settingsGui!=overlayGui);
+        bool overlayMenuBlocking=!separateMenu&&(now<settingsUntil||b.h->game.is_menu_visible()!=0);
+        if(b.inMap&&b.active()&&!overlayMenuBlocking){
+            if(cfg.mapRoute)drawMapRoute(b);
+            if(cfg.preview&&b.intent)drawWorldMarker(gui,b);
+        }
+
+        if(cfg.showHud&&b.snap.is_attached){
+            char runLbl[16];
+            Hotkeys::label(bind.run,runLbl);
+            bool prevHud=cfg.showHud;
+            drawHudWindow(this,b,&cfg.showHud,armed,runningNow,holdReason,runLbl);
+            if(prevHud&&!cfg.showHud)SaveSettings();
+        }
     }
 };
+
+#ifndef WALKER_HOST_TEST
 inline void* operator new(size_t,void* p) noexcept{return p;}
+#endif
 #define EXPORT extern "C" __declspec(dllexport)
+
 EXPORT const PluginInfoAbi* PluginSDK_GetInfo(){
-    static const PluginInfoAbi info={sizeof(PluginInfoAbi),PLUGIN_INFO_ABI_VERSION,PLUGIN_SDK_VERSION,
-        IMGUI_VERSION_NUM,"Walker","Walker",version,"kokochan7",
-        "Uses AltRadar's endgame targets and the host terrain grid for hold-to-run casting and movement."};
+    static const PluginInfoAbi info={
+        sizeof(PluginInfoAbi),
+        PLUGIN_INFO_ABI_VERSION,
+        PLUGIN_SDK_VERSION,
+        IMGUI_VERSION_NUM,
+        "Walker",
+        "Walker",
+        version,
+        "kokochan7",
+        "SDK v6 hold-to-run navigation & combat assistant with AreaGraph rooms, hierarchical A* and live HUD."
+    };
     return &info;
 }
+
 EXPORT PluginV6* CreatePlugin(){
-    void* p=malloc(sizeof(Walker));return p?new(p)Walker():nullptr;
+    void* p=malloc(sizeof(Walker));
+    return p?new(p)Walker():nullptr;
 }
+
 EXPORT void DestroyPlugin(PluginV6* p){delete p;}
+
 EXPORT void PluginSDK_AttachHost(PluginV6* base,const HostAbi* h,const char* folder){
-    auto* p=static_cast<Walker*>(base);if(!p)return;
-    p->OnDisable();p->b.h=nullptr;p->gui=nullptr;
-    if(!h||h->version!=PLUGIN_SDK_VERSION||h->size_bytes<offsetof(HostAbi,get_area_id)+sizeof(h->get_area_id))return;
-    if(!h->game.get_snapshot||!h->game.is_menu_visible||!h->entities.enumerate||!h->get_area_id||
-        !h->memory.read_string||!h->terrain.get_walkable_grid||!h->terrain.get_terrain_height||
-        !h->terrain.enumerate_tgt_locations||!h->components.read_positioned||!h->components.read_targetable||
-        !h->render.world_to_screen)return;
-    p->gui=(ImGuiContext*)h->imgui_context;p->b.h=h;
+    auto* p=static_cast<Walker*>(base);
+    if(!p)return;
+    p->OnDisable();
+    p->b.h=nullptr;
+    p->gui=nullptr;
+    if(!h||h->version!=PLUGIN_SDK_VERSION)return;
+    if(h->size_bytes<offsetof(HostAbi,d3d_device)+sizeof(h->d3d_device))return;
+    if(!h->game.get_snapshot||!h->game.is_menu_visible||!h->entities.enumerate||
+       !h->memory.read_string||!h->terrain.get_walkable_grid||
+       !h->terrain.enumerate_tgt_locations||!h->components.read_positioned||
+       !h->components.read_targetable||!h->render.world_to_screen)return;
+    p->gui=(ImGuiContext*)h->imgui_context;
+    p->b.h=h;
+    p->b.detectCapabilities();
     copyText(p->dir,sizeof(p->dir),folder?folder:"");
 }
+
 EXPORT void PluginSDK_BindImGui(PluginV6* base,void* ui){
     if(base)static_cast<Walker*>(base)->gui=(ImGuiContext*)ui;
     if(ui)ImGui::SetCurrentContext((ImGuiContext*)ui);
 }
-extern "C" int Entry(void*,DWORD reason,void*){if(reason==1)Initialize();return 1;}
 
-
-
+#ifndef WALKER_HOST_TEST
+extern "C" int Entry(void*,DWORD reason,void*){
+    if(reason==1)Initialize();
+    return 1;
+}
+#endif

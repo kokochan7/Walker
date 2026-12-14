@@ -1,57 +1,40 @@
-PASS shared Universal CRT heap imports and no legacy msvcrt dependency
-PASS config path supplied
-PASS require isolated hotkey test folder
-PASS read all 86 enabled boss definitions
-PASS wildcard target
-PASS area-specific rule
-PASS map matching, native grid and handle release
-PASS walk toward boss
-PASS grid conversion fallback
-PASS prioritize closest eligible enemy
-PASS skip allies, hidden, sleeping and dead
-PASS pause guard
-PASS death guard
-PASS foreground guard
-PASS campaign and area-change reset
-PASS conflicting tiles stop movement
-PASS endgame checkpoint fallback
-PASS arrival stops walking
-PASS unknown destination stops movement
-PASS packed grid even and odd cells
-PASS A* detour and clear next waypoint
-PASS blocked destination
-PASS DLL metadata
-PASS native factory and virtual dispatch
-PASS plugin settings rendered in ImGui host
-PASS DLL grew a draw buffer allocated by the host
-PASS display the installed version in settings
-PASS primary spell starts on Q
-PASS primary spell dropdown located
-PASS open Primary spell and change Q to R
-PASS reopen Primary spell and restore Q
-PASS 100 additional dropdown selections across two ImGui contexts
-PASS startup keys are F8 and F10
-PASS enable checkbox stays active while menu is open
-PASS open run binding editor
-PASS remap run to F6 and automatically disarm
-PASS duplicate run and stop keys rejected
-PASS remap stop to F9
-PASS spell key conflict rejected
-PASS cancel without changing keys
-PASS save only to isolated test directory
-PASS restore defaults
-PASS saved bindings reloaded with input off
-PASS toggle session input in settings
-PASS toggle session input in settings
-PASS toggle session input in settings
-PASS toggle session input in settings
-PASS toggle session input in settings
-PASS toggle session input in settings
-PASS toggle session input in settings
-PASS toggle session input in settings
-PASS toggle session input in settings
-PASS toggle session input in settings
-PASS inactive foreground layer left alone
-PASS no growth of full foreground buffers
-PASS bounded marker uses only existing capacity
-PASS native shutdown
+PASS shared Universal CRT heap imports (api-ms-win-crt-heap-l1-1-0.dll) and no legacy msvcrt dependency
+PASS Windows x64 COFF DLL exports (CreatePlugin, DestroyPlugin, PluginSDK_AttachHost, PluginSDK_BindImGui, PluginSDK_GetInfo)
+PASS Windows x64 Checks.cpp compilation clean
+PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.0.0
+PASS Grid builds 2x2 coarse & visited grids
+PASS Long path uses 2x2 coarse A*
+PASS 2x2 coarse A* detours wall rapidly
+PASS Coarse A* seamlessly falls back to 1x1 fine A* for 1-cell bridge
+PASS O(1) generation-stamped reset increments generation
+PASS Walker starts armed (hold-to-run ready without extra click)
+PASS SDK v6 tail capabilities detected cleanly
+PASS EventsService subscribed to AREA_CHANGE
+PASS Separate Menu Window does NOT block holding Run key; AreaGraph boss room routed & SendInput fired!
+PASS Smooth hold-to-move holds Move key ('T') down continuously
+PASS SendInput populates real hardware scan code (MapVirtualKeyW) on KEY_DOWN
+PASS Left mouse click pauses & releases held Move key WITHOUT disarming
+PASS Focus loss pauses WITHOUT disarming
+PASS Host automation pauses input WITHOUT disarming
+PASS Entering hideout pauses WITHOUT disarming
+PASS EventsService area change reloads walkable + height grids & releases handles WITHOUT disarming
+PASS Automatically resumes running immediately after area change / focus recovery!
+PASS Releasing Run key immediately releases held Move key
+PASS DPI-scaled client rect succeeds cleanly
+PASS Combat prioritizes Rare monster over slightly closer Normal
+PASS Switching to combat immediately releases held Move key
+PASS Cast presses Primary key DOWN and holds it (not 0ms tap)
+PASS Cast key cleanly releases KEY_UP after castHoldMs
+PASS Verified KEYEVENTF_KEYUP sent for cast key
+PASS SDK ActiveSkill cooldown check automatically falls back to Secondary skill
+PASS Without boss rooms/AltRadar, chases loaded monsters automatically
+PASS Without monsters/bosses, explores unexplored walkable frontier automatically
+PASS Multiple boss tiles pick nearest candidate instead of deadlocking on 'ambiguous'
+PASS Draws A* route polyline on visible Large Map via RenderService
+PASS Draws compact HUD via host InfoWindow ABI
+PASS UiService death_screen guard pauses input cleanly
+PASS Emergency Stop disarms Walker and releases all held keys
+PASS Walker.ini & Space hotkey persist cleanly across reload
+PASS OnDisable unsubscribes all EventsService listeners
+
+SUMMARY: 35 passed, 0 failed

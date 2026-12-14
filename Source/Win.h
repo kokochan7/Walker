@@ -6,16 +6,25 @@
 #include "PluginAbi.h"
 #include "imgui.h"
 typedef unsigned long long U64;
-struct RGPoint {long x,y;};
-struct RGRect {long l,t,r,b;};
+struct RGPoint {int32_t x,y;};
+struct RGRect {int32_t l,t,r,b;};
 struct RGInput {
     DWORD type;
     union {
-        struct {long x,y; DWORD data,flags,time; uintptr_t extra;} m;
+        struct {int32_t x,y; DWORD data,flags,time; uintptr_t extra;} m;
         struct {unsigned short key,scan;DWORD flags,time;uintptr_t extra;} k;
     };
 };
 static_assert(sizeof(RGInput)==40 && sizeof(PluginInfoAbi)==56);
+
+// Safe append-only HostAbi tail check (SDK v6 contract: read tail pointers only
+// when HostAbi::size_bytes covers the full pointer extent).
+template <typename T>
+static inline bool hasTail(const HostAbi* h,size_t offset,T ptr){
+    return h && h->size_bytes >= offset + sizeof(T) && ptr != nullptr;
+}
+#define HAS_HOST_TAIL(h,field) hasTail((h), offsetof(HostAbi, field), (h) ? (h)->field : nullptr)
+
 extern "C" {
 void* calloc(size_t,size_t);
 __declspec(dllimport) U64 GetTickCount64();
@@ -25,6 +34,7 @@ __declspec(dllimport) int GetClientRect(HWND,RGRect*);
 __declspec(dllimport) DWORD GetWindowThreadProcessId(HWND,DWORD*);
 __declspec(dllimport) int ClientToScreen(HWND,RGPoint*);
 __declspec(dllimport) int GetSystemMetrics(int);
+__declspec(dllimport) unsigned MapVirtualKeyW(unsigned,unsigned);
 __declspec(dllimport) unsigned SendInput(unsigned,RGInput*,int);
 __declspec(dllimport) HANDLE CreateFileW(const wchar_t*,DWORD,DWORD,void*,DWORD,DWORD,HANDLE);
 __declspec(dllimport) DWORD GetFileSize(HANDLE,DWORD*);
@@ -32,8 +42,11 @@ __declspec(dllimport) int ReadFile(HANDLE,void*,DWORD,DWORD*,void*);
 __declspec(dllimport) int CloseHandle(HANDLE);
 __declspec(dllimport) int MultiByteToWideChar(unsigned,DWORD,const char*,int,wchar_t*,int);
 __declspec(dllimport) void ExitProcess(unsigned);
+__declspec(dllimport) unsigned GetPrivateProfileIntW(const wchar_t*,const wchar_t*,int,const wchar_t*);
+__declspec(dllimport) int WritePrivateProfileStringW(const wchar_t*,const wchar_t*,const wchar_t*,const wchar_t*);
 }
 void ImTextInitClassifiers();
+#ifndef WALKER_HOST_TEST
 extern "C" int _fltused=0;
 void operator delete(void* p) noexcept {free(p);}
 void operator delete(void* p,size_t) noexcept {free(p);}
@@ -65,3 +78,4 @@ int sscanf(const char* src,const char* format,...) {
     return rc;
 }
 }
+#endif
