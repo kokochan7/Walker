@@ -10,13 +10,13 @@ $lld=(Resolve-Path (Join-Path $LlvmDir 'lld.exe')).Path
 if($FixerRoot){$root=(Resolve-Path $FixerRoot).Path}
 Push-Location $PSScriptRoot
 try{
-    New-Item -ItemType Directory -Path obj,release\Plugins\RadarGuide -Force|Out-Null
+    New-Item -ItemType Directory -Path obj,release\Plugins\Walker -Force|Out-Null
     . .\flags.ps1
     . .\imports.ps1
     Build-Imgui
-    & $cc @flags -c RadarGuide.cpp -o guide.obj
+    & $cc @flags -c Walker.cpp -o guide.obj
     if($LASTEXITCODE){throw 'Native code failed to compile'}
-    & $lld -flavor link /dll /machine:x64 /nodefaultlib /entry:Entry /opt:ref /out:release\Plugins\RadarGuide\RadarGuide.dll /implib:objGuide.lib guide.obj (Get-ChildItem obj\*.obj,obj\*.lib -Name|ForEach-Object {"obj\$_"})
+    & $lld -flavor link /dll /machine:x64 /nodefaultlib /entry:Entry /opt:ref /out:release\Plugins\Walker\Walker.dll /implib:objGuide.lib guide.obj (Get-ChildItem obj\*.obj,obj\*.lib -Name|ForEach-Object {"obj\$_"})
     if($LASTEXITCODE){throw 'Native link failed'}
     if($FixerRoot){
         $hostflags=$flags |Where-Object {$_ -ne '-DIMGUI_DISABLE_DEFAULT_FONT'}

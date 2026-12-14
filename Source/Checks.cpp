@@ -105,8 +105,8 @@ extern "C" void StartChecks(){
     check(b.route->state==-1,"blocked destination");
     b.reset();free(b.route);
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"RadarGuide"),"DLL metadata");
-    auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Radar Guide")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"1.0.1"),"DLL metadata");
+    auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=ImGui::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1024,768};
     io.Fonts->AddFontDefault();io.Fonts->Build();
     h.imgui_context=ctx;PluginSDK_AttachHost(plugin,&h,path);PluginSDK_BindImGui(plugin,ctx);

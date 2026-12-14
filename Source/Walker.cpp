@@ -41,7 +41,7 @@ static bool packet(const Logic& b,int key){
     if(sent==2)SendInput(1,&input[2],sizeof(RGInput));
     return sent==3;
 }
-struct RadarGuide final:PluginV6 {
+struct Walker final:PluginV6 {
     Logic b{};
     ImGuiContext* gui=nullptr;
     char dir[1400]={};
@@ -51,7 +51,7 @@ struct RadarGuide final:PluginV6 {
     Cell anchor{};
     int lastIntent=0;unsigned lastId=0;
     const char* fault=nullptr;
-    const char* GetName()const override {return "Radar Guide";}
+    const char* GetName()const override {return "Walker";}
     void stop(const char* why=nullptr){
         armed=released=second=false;lastIntent=0;lastId=0;progressAt=0;next=0;fault=why;
     }
@@ -69,14 +69,14 @@ struct RadarGuide final:PluginV6 {
     void OnDisable()override{
         stop();b.reset();free(b.route);b.route=nullptr;live=false;
     }
-    ~RadarGuide()override{OnDisable();}
+    ~Walker()override{OnDisable();}
     bool WantsOverlay()const override{return true;}
     void SaveSettings()override{} // Session-only. Never persist an armed state.
     bool validKeys()const{return primary!=move&&(!secondary||(secondary-1!=primary&&secondary-1!=move));}
     void DrawSettings()override{
         if(!gui)return;
         ImGui::SetCurrentContext(gui);
-        ImGui::TextColored({.38f,.91f,.75f,1},"RADAR GUIDE    /    ENDGAME");
+        ImGui::TextColored({.38f,.91f,.75f,1},"WALKER    /    ENDGAME");
         if(!b.h){ImGui::TextUnformatted("Incompatible host. SDK v6 with area IDs required.");return;}
         if(!live){ImGui::TextUnformatted("Enable the plugin first.");return;}
         ImGui::Text("AltRadar    %d boss rules    |    %s",b.targets.count,b.area[0]?b.area:"No active map");
@@ -153,7 +153,7 @@ struct RadarGuide final:PluginV6 {
         ImU32 c=b.intent==1?IM_COL32(255,152,89,255):IM_COL32(98,231,203,255);
         if(preview&&b.intent)draw->AddCircle({b.aimX,b.aimY},14.f,c,24,2.5f);
         draw->AddRectFilled({15,60},{373,111},IM_COL32(14,21,30,216),6.f);
-        draw->AddText({26,66},c,armed?(released&&down(0x77)?"Radar Guide   /   Running":"Radar Guide   /   Armed   F8"):"Radar Guide   /   Preview");
+        draw->AddText({26,66},c,armed?(released&&down(0x77)?"Walker   /   Running":"Walker   /   Armed   F8"):"Walker   /   Preview");
         draw->AddText({26,87},IM_COL32_WHITE,fault?fault:b.status);
     }
 };
@@ -161,16 +161,16 @@ inline void* operator new(size_t,void* p) noexcept{return p;}
 #define EXPORT extern "C" __declspec(dllexport)
 EXPORT const PluginInfoAbi* PluginSDK_GetInfo(){
     static const PluginInfoAbi info={sizeof(PluginInfoAbi),PLUGIN_INFO_ABI_VERSION,PLUGIN_SDK_VERSION,
-        IMGUI_VERSION_NUM,"RadarGuide","Radar Guide","1.0.0","RadarGuide",
+        IMGUI_VERSION_NUM,"Walker","Walker","1.0.1","kokochan7",
         "Uses AltRadar's endgame targets and the host terrain grid for hold-to-run casting and movement."};
     return &info;
 }
 EXPORT PluginV6* CreatePlugin(){
-    void* p=malloc(sizeof(RadarGuide));return p?new(p)RadarGuide():nullptr;
+    void* p=malloc(sizeof(Walker));return p?new(p)Walker():nullptr;
 }
 EXPORT void DestroyPlugin(PluginV6* p){delete p;}
 EXPORT void PluginSDK_AttachHost(PluginV6* base,const HostAbi* h,const char* folder){
-    auto* p=static_cast<RadarGuide*>(base);if(!p)return;
+    auto* p=static_cast<Walker*>(base);if(!p)return;
     p->OnDisable();p->b.h=nullptr;p->gui=nullptr;
     if(!h||h->version!=PLUGIN_SDK_VERSION||h->size_bytes<offsetof(HostAbi,get_area_id)+sizeof(h->get_area_id))return;
     if(!h->game.get_snapshot||!h->game.is_menu_visible||!h->entities.enumerate||!h->get_area_id||
@@ -181,7 +181,7 @@ EXPORT void PluginSDK_AttachHost(PluginV6* base,const HostAbi* h,const char* fol
     copyText(p->dir,sizeof(p->dir),folder?folder:"");
 }
 EXPORT void PluginSDK_BindImGui(PluginV6* base,void* ui){
-    if(base)static_cast<RadarGuide*>(base)->gui=(ImGuiContext*)ui;
+    if(base)static_cast<Walker*>(base)->gui=(ImGuiContext*)ui;
     if(ui)ImGui::SetCurrentContext((ImGuiContext*)ui);
 }
 extern "C" int Entry(void*,DWORD reason,void*){if(reason==1)Initialize();return 1;}

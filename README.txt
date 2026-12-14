@@ -1,12 +1,19 @@
-RadarGuide 1.0.0     |     Native x64 DLL for PoeFixer SDK v6 and ImGui 19300
+Walker 1.0.1     |     Native x64 DLL for PoeFixer SDK v6 and ImGui 19300
 
 Installation
-1. Exit PoeFixer. Extract this ZIP. Copy only the RadarGuide folder under
-   Plugins into your existing PoeFixer Plugins directory. The DLL should be
-   Plugins\RadarGuide\RadarGuide.dll beside Plugins\AltRadar\AltRadar.dll.
+In PoeFixer, open Plugins, then Add from GitHub. Enter the repository URL
+https://github.com/kokochan7/Walker
+PoeFixer checks the latest published release for an asset named Walker.zip.
+If you manually installed the previous RadarGuide build, disable it first
+so the two versions cannot both send input.
+
+Manual installation
+1. Exit PoeFixer. Download Walker.zip from the latest release or the root
+   of this repository. Extract it alongside Fixer.exe. Check that the DLL is
+   Plugins\Walker\Walker.dll and that Plugins\AltRadar\AltRadar.dll exists.
    Leave your existing AltRadar settings in place. No companion, color
    profile, .NET runtime or screen capture is used.
-2. Restart PoeFixer and enable Radar Guide in Plugins. Open its settings.
+2. Restart PoeFixer and enable Walker in Plugins. Open its settings.
    The rules count should be 86 with the supplied installation's original
    endgame.json. Use Reload AltRadar rules after changing those rules.
 3. Start in preview. On a supported map the small overlay shows the decision.
@@ -17,7 +24,7 @@ Installation
 Controls
 The default primary spell is Q. The optional second spell alternates with it.
 Bind T to Move only in the game or choose your existing movement key inside
-Radar Guide. All three bindings must be distinct. Defaults are a 65-cell
+Walker. All three bindings must be distinct. Defaults are a 65-cell
 combat radius, 450 ms cast interval and 220 ms movement interval.
 To enable input in an authorized environment, check Enable input, close the
 PoeFixer menu, release F8 and then hold F8. Release to stop new commands.
@@ -27,7 +34,7 @@ session-only. Release F8 before chat, menus, panels, portals and transitions.
 This plugin does not identify every game panel. Do not leave it unattended.
 
 How it works
-RadarGuide reads the existing AltRadar config\targets\endgame.json through
+Walker reads the existing AltRadar config\targets\endgame.json through
 the sibling plugin directory. It matches enabled Boss patterns to the host's
 terrain entries. It has its own A* planner and does not call private AltRadar
 functions. An endgame boss checkpoint entity can also supply the destination.
@@ -60,6 +67,6 @@ and the LLVM directory containing clang.exe and lld.exe.
   .\Source\Build.ps1 -ExampleRoot 'C:\path\ExamplePlugin-master' -LlvmDir 'C:\path\llvm'
 Add -FixerRoot 'C:\path\PoeFixer' for the offline test suite against the
 original 86-rule config. Run from a writable build folder. Build output is
-Source\release\Plugins\RadarGuide\RadarGuide.dll. The included minimal
+Source\release\Plugins\Walker\Walker.dll. The included minimal
 declarations in Source\inc are for this freestanding x64 build only.
-To remove the plugin, close PoeFixer and remove its RadarGuide folder.
+To remove the plugin, close PoeFixer and remove its Walker folder.
