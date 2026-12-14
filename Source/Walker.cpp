@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.0.0";
+static constexpr char version[]="2.0.1";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -39,10 +39,19 @@ static inline bool focused(const SnapshotAbi& s){
     return GetWindowThreadProcessId(fg,&pid)&&pid==s.process_id;
 }
 
-// Non-blocking, DPI-safe Win32 SendInput driver with real hardware scan codes
-// and proper key-hold duration (fixes dropped 0ms taps and DPI rect mismatches).
+// Non-blocking, DPI-safe Win32 SendInput driver supporting BOTH:
+//   - WASD 8-way keyboard movement (with delta-diff key updates & angular hysteresis)
+//   - Click-to-Move cursor + Move-only key hold/tap
+// All key events include real hardware scan codes (MapVirtualKeyW) and guaranteed release.
 struct InputDriver {
+    static constexpr unsigned char kWasdW=0x01;
+    static constexpr unsigned char kWasdS=0x02;
+    static constexpr unsigned char kWasdA=0x04;
+    static constexpr unsigned char kWasdD=0x08;
+
     int heldMoveKey=0;
+    unsigned char heldWasdMask=0;
+    U64 lastWasdChangeAt=0;
     int pulsedKey=0;
     U64 pulseReleaseAt=0;
     U64 lastMouseAt=0;
@@ -60,6 +69,96 @@ struct InputDriver {
         in.k.scan=scanOf(vk);
         in.k.flags=up?2u:0u; // KEYEVENTF_KEYUP = 2
         return SendInput(1,&in,sizeof(RGInput))==1;
+    }
+
+    static const char* wasdLabel(unsigned char m){
+        switch(m&0x0F){
+            case kWasdW:          return "W";
+            case kWasdS:          return "S";
+            case kWasdA:          return "A";
+            case kWasdD:          return "D";
+            case kWasdW|kWasdA:   return "WA";
+            case kWasdW|kWasdD:   return "WD";
+            case kWasdS|kWasdA:   return "SA";
+            case kWasdS|kWasdD:   return "SD";
+            default:              return "";
+        }
+    }
+
+    // Compute 8-way WASD bitmask from screen-space vector (dx, dy) = (waypoint - player).
+    // Uses angular hysteresis around tan(22.5 deg) ~= 0.4142 to prevent jitter on sector edges.
+    static unsigned char computeWasdMask(float dx,float dy,unsigned char prevMask){
+        float ax=fabsf(dx),ay=fabsf(dy);
+        if(ax<8.f&&ay<8.f)return 0;
+        bool wasDiag=((prevMask&(kWasdW|kWasdS))!=0)&&((prevMask&(kWasdA|kWasdD))!=0);
+        // Wider band to stay in current mode (cardinal vs diagonal) so transitions stay crisp.
+        float ratio=wasDiag?0.35f:0.46f;
+        unsigned char m=0;
+        if(ay<ax*ratio){
+            m=(dx>0.f)?kWasdD:kWasdA;
+        }else if(ax<ay*ratio){
+            m=(dy<0.f)?kWasdW:kWasdS;
+        }else{
+            m=(unsigned char)(((dy<0.f)?kWasdW:kWasdS)|((dx<0.f)?kWasdA:kWasdD));
+        }
+        return m;
+    }
+
+    bool setWasdMask(unsigned char newMask){
+        newMask&=0x0F;
+        if(newMask==heldWasdMask)return true;
+        static const int kVk[4]={'W','S','A','D'};
+        RGInput batch[8]={};
+        unsigned count=0;
+        // Release dropped keys first, then press newly active keys in one atomic SendInput batch.
+        for(int i=0;i<4;++i){
+            unsigned char bit=(unsigned char)(1u<<i);
+            if((heldWasdMask&bit)&&!(newMask&bit)){
+                batch[count].type=1;
+                batch[count].k.key=(unsigned short)kVk[i];
+                batch[count].k.scan=scanOf(kVk[i]);
+                batch[count].k.flags=2u; // KEYUP
+                ++count;
+            }
+        }
+        for(int i=0;i<4;++i){
+            unsigned char bit=(unsigned char)(1u<<i);
+            if(!(heldWasdMask&bit)&&(newMask&bit)){
+                batch[count].type=1;
+                batch[count].k.key=(unsigned short)kVk[i];
+                batch[count].k.scan=scanOf(kVk[i]);
+                batch[count].k.flags=0u; // KEYDOWN
+                ++count;
+            }
+        }
+        if(count==0){heldWasdMask=newMask;return true;}
+        unsigned sent=SendInput(count,batch,sizeof(RGInput));
+        if(sent==count){
+            heldWasdMask=newMask;
+            ++sentCount;
+            return true;
+        }
+        // Partial send safety: release everything to avoid a stuck directional key.
+        for(int i=0;i<4;++i){
+            if((heldWasdMask|newMask)&(1u<<i))sendKeyEvent(kVk[i],true);
+        }
+        heldWasdMask=0;
+        return false;
+    }
+
+    void releaseWasd(){
+        if(heldWasdMask)setWasdMask(0);
+    }
+
+    bool walkWasd(float playerX,float playerY,float aimX,float aimY,U64 now){
+        if(pulsedKey)return true; // finish current cast pulse first
+        if(heldMoveKey){sendKeyEvent(heldMoveKey,true);heldMoveKey=0;}
+        unsigned char desired=computeWasdMask(aimX-playerX,aimY-playerY,heldWasdMask);
+        if(desired!=heldWasdMask&&(heldWasdMask==0||desired==0||now-lastWasdChangeAt>=25)){
+            if(setWasdMask(desired))lastWasdChangeAt=now;
+            else return false;
+        }
+        return true;
     }
 
     static bool toVirtualScreen(const SnapshotAbi& s,float aimX,float aimY,long& dx,long& dy){
@@ -89,6 +188,7 @@ struct InputDriver {
     }
 
     void releaseMove(){
+        releaseWasd();
         if(heldMoveKey){
             sendKeyEvent(heldMoveKey,true);
             heldMoveKey=0;
@@ -123,9 +223,10 @@ struct InputDriver {
         return true;
     }
 
-    // Move smoothly: either continuously hold the Move key while steering cursor, or pulse-tap.
+    // Click-to-Move: continuously hold the Move key while steering cursor, or pulse-tap.
     bool walkTo(const SnapshotAbi& s,float aimX,float aimY,int moveKey,bool holdMode,int holdMs,U64 now){
         if(pulsedKey)return true; // finish current cast pulse first
+        releaseWasd();
         long dx=0,dy=0;
         if(!toVirtualScreen(s,aimX,aimY,dx,dy))return false;
 
@@ -196,7 +297,7 @@ struct Walker final : PluginV6 {
 
     void syncLogicConfig(){
         b.radius=cfg.radius;
-        b.look=cfg.look;
+        b.look=(cfg.inputMode==MoveWasd)?low(cfg.look,18):cfg.look;
         b.navMode=cfg.navMode;
         b.endgameOnly=cfg.endgameOnly;
     }
@@ -258,7 +359,7 @@ struct Walker final : PluginV6 {
         live=true;lastLogicTick=stamp=stampAt=0;detachedFlag=0;stallCount=0;
         subscribeEvents();
         reload();
-        b.logInfo("Walker 2.0.0 enabled");
+        b.logInfo("Walker 2.0.1 enabled");
     }
 
     void OnDisable()override{
@@ -280,7 +381,10 @@ struct Walker final : PluginV6 {
     }
 
     bool validKeys()const{
-        return bind.valid('A'+cfg.primary,cfg.secondary?'A'+cfg.secondary-1:0,'A'+cfg.move);
+        int p='A'+cfg.primary;
+        int s=cfg.secondary?'A'+cfg.secondary-1:0;
+        if(cfg.inputMode==MoveWasd)return bind.validWasd(p,s);
+        return bind.valid(p,s,'A'+cfg.move);
     }
 
     static void beginCard(const char* id){
@@ -386,7 +490,11 @@ struct Walker final : PluginV6 {
         const char* slotItems="Auto / None\0Slot 0\0Slot 1\0Slot 2\0Slot 3\0Slot 4\0Slot 5\0Slot 6\0Slot 7\0Slot 8\0Slot 9\0Slot 10\0Slot 11\0Slot 12\0";
         changed|=ImGui::Combo("Primary spell###primary",&cfg.primary,keys);
         changed|=ImGui::Combo("Second spell###secondary",&cfg.secondary,optKeys);
-        changed|=ImGui::Combo("Move only###move",&cfg.move,keys);
+        if(cfg.inputMode==MoveClickToMove){
+            changed|=ImGui::Combo("Move only###move",&cfg.move,keys);
+        }else{
+            ImGui::TextDisabled("Movement keys: W / A / S / D (do not bind skills or hotkeys to W/A/S/D)");
+        }
         int pSlotUi=cfg.primarySlot+1;
         if(ImGui::Combo("Primary bar slot (cooldown check)###pslot",&pSlotUi,slotItems)){cfg.primarySlot=pSlotUi-1;changed=true;}
         if(cfg.secondary>0){
@@ -404,11 +512,18 @@ struct Walker final : PluginV6 {
         beginCard("##walkerNav");
         ImGui::TextColored({.38f,.91f,.75f,1},"Navigation & Pathfinding");
         ImGui::Separator();
+        const char* inputModes="WASD (W / A / S / D)\0Click to Move (Mouse + Move key)\0";
+        if(ImGui::Combo("In-game input method###inputMode",&cfg.inputMode,inputModes)){
+            input.releaseAll();
+            changed=true;
+        }
         const char* modes="Auto (Boss -> Monsters -> Explore)\0Boss Rush Only\0Clear Monsters & Explore\0Combat Assist Only\0";
         changed|=ImGui::Combo("Navigation mode###navMode",&cfg.navMode,modes);
-        changed|=ImGui::Checkbox("Smooth continuous move-key hold###holdMove",&cfg.holdToMove);
-        if(!cfg.holdToMove){
-            changed|=ImGui::SliderInt("Walk tap interval###moveDelay",&cfg.moveDelay,80,600,"%d ms");
+        if(cfg.inputMode==MoveClickToMove){
+            changed|=ImGui::Checkbox("Smooth continuous move-key hold###holdMove",&cfg.holdToMove);
+            if(!cfg.holdToMove){
+                changed|=ImGui::SliderInt("Walk tap interval###moveDelay",&cfg.moveDelay,80,600,"%d ms");
+            }
         }
         changed|=ImGui::SliderInt("Path look ahead###look",&cfg.look,8,48,"%d cells");
         changed|=ImGui::Checkbox("Restrict to endgame maps only (Map*)###endgameOnly",&cfg.endgameOnly);
@@ -433,6 +548,10 @@ struct Walker final : PluginV6 {
         // --- Diagnostics Card ---
         if(ImGui::CollapsingHeader("Diagnostics & SDK Telemetry###diag")){
             beginCard("##walkerDiag");
+            ImGui::Text("Input: %s  activeWASD=[%s]  sentInputs=%u  stalls=%u",
+                cfg.inputMode==MoveWasd?"WASD":"Click-to-Move",
+                input.heldWasdMask?InputDriver::wasdLabel(input.heldWasdMask):"-",
+                input.sentCount,stallCount);
             ImGui::Text("SDK v6 Services: Rooms=%s  ActorAction=%s  Pathfinding=%s  HeightGrid=%s",
                 b.sdkHasRooms?"ON":"off",b.sdkHasActorAction?"ON":"off",
                 b.sdkHasPathfinding?"ON":"off",b.sdkHasHeightGrid?"ON":"off");
@@ -445,10 +564,10 @@ struct Walker final : PluginV6 {
                 b.player.x,b.player.y,b.playerAnimId,
                 b.playerUsingAbility?"yes":"no",b.playerMoving?"yes":"no",
                 b.gamePathNodes,b.barSkillCount);
-            ImGui::Text("Route: state=%d  mode=%s  nodes=%d  sentInputs=%u  stalls=%u",
+            ImGui::Text("Route: state=%d  mode=%s  nodes=%d",
                 b.route?b.route->state:0,
                 (b.route&&b.route->coarseMode)?"2x2-coarse":"1x1-fine",
-                b.route?b.route->pathCount():0,input.sentCount,stallCount);
+                b.route?b.route->pathCount():0);
             if(b.barSkillCount>0){
                 ImGui::Separator();
                 ImGui::TextDisabled("Skill Bar Slots:");
@@ -533,7 +652,7 @@ struct Walker final : PluginV6 {
         }
 
         if(!validKeys()){
-            pauseTick("Duplicate key bindings");
+            pauseTick(cfg.inputMode==MoveWasd?"Key conflicts with W/A/S/D or duplicate":"Duplicate key bindings");
             return;
         }
 
@@ -578,7 +697,7 @@ struct Walker final : PluginV6 {
         runningNow=true;
 
         if(b.intent==1){
-            // Combat: release movement key, respect ActorAction animation & cast delay.
+            // Combat: release movement keys, respect ActorAction animation & cast delay.
             progressAt=0;
             input.releaseMove();
             if(now<nextCastAt)return;
@@ -594,13 +713,20 @@ struct Walker final : PluginV6 {
 
         if(b.intent==2){
             // Movement stall detection & automatic recovery (never disarms!).
+            U64 stallLimit=(cfg.inputMode==MoveWasd)?1400:1800;
             if(!progressAt||dist(anchor,b.player)>7*7){
                 anchor=b.player;progressAt=now;
-            }else if(now-progressAt>=1800){
+            }else if(now-progressAt>=stallLimit){
                 ++stallCount;
                 input.releaseMove();
                 b.recoverFromStall();
                 progressAt=now;
+                return;
+            }
+            if(cfg.inputMode==MoveWasd){
+                float ox=b.hasPlayerScreen?b.playerScreenX:b.snap.screen_width*0.5f;
+                float oy=b.hasPlayerScreen?b.playerScreenY:b.snap.screen_height*0.47f;
+                input.walkWasd(ox,oy,b.aimX,b.aimY,now);
                 return;
             }
             int moveKey='A'+cfg.move;
@@ -611,7 +737,7 @@ struct Walker final : PluginV6 {
             return;
         }
 
-        // Intent == 0 (arrived / planning / no target): release movement key.
+        // Intent == 0 (arrived / planning / no target): release movement keys.
         input.releaseMove();
         progressAt=0;
     }
@@ -634,7 +760,8 @@ struct Walker final : PluginV6 {
             char runLbl[16];
             Hotkeys::label(bind.run,runLbl);
             bool prevHud=cfg.showHud;
-            drawHudWindow(this,b,&cfg.showHud,armed,runningNow,holdReason,runLbl);
+            const char* moveTag=(cfg.inputMode==MoveWasd)?InputDriver::wasdLabel(input.heldWasdMask):nullptr;
+            drawHudWindow(this,b,&cfg.showHud,armed,runningNow,holdReason,runLbl,moveTag);
             if(prevHud&&!cfg.showHud)SaveSettings();
         }
     }

@@ -1,0 +1,25 @@
+name: Publish Walker 2.0.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-2.0.1.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo 'fef658bf033dc98d935232d4c915d529e3f324f97acc92aa5304adb861ec4591  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo '7b95d2ab9bfb799f60d41711d353cec47cc6e02a7804fdd8db16b575062a5b75  Walker.dll' | sha256sum -c -
+          gh release create v2.0.1 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 2.0.1' --notes 'Walker 2.0.1 adds native 8-way WASD movement support (W / A / S / D) as the default in-game input method, alongside Click to Move. Uses screen-space direction from the player to the next A* waypoint with angular hysteresis, atomic delta-diff key updates, hardware scan codes (MapVirtualKeyW), guaranteed release on combat/stop/focus-loss, and live active WASD direction display ([W], [WD], etc.) in the HUD and Diagnostics. Close POEFixer and update via Plugins -> Add from GitHub or extract Walker.zip beside Fixer.exe. Confirm WALKER 2.0.1 in Settings.'

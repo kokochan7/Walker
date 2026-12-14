@@ -15,6 +15,13 @@ struct Hotkeys {
             halt!=a&&halt!=b&&halt!=move&&a!=move&&(!b||(a!=b&&move!=b));
     }
 
+    bool validWasd(int a,int b)const{
+        auto isWasd=[](int k){return k=='W'||k=='A'||k=='S'||k=='D';};
+        return supported(run)&&supported(halt)&&run!=halt&&
+            !isWasd(run)&&!isWasd(halt)&&!isWasd(a)&&(!b||!isWasd(b))&&
+            run!=a&&run!=b&&halt!=a&&halt!=b&&(!b||a!=b);
+    }
+
     static const char* label(int k,char (&buf)[16]){
         if(k==4)return "Middle";
         if(k==5)return "Mouse 4";
@@ -105,26 +112,33 @@ struct Hotkeys {
     }
 };
 
+enum MoveInputMode : int {
+    MoveWasd = 0,
+    MoveClickToMove = 1,
+};
+
 struct WalkerConfig {
-    int primary=16;       // 'Q' (0..25 => A..Z)
-    int secondary=0;      // 0=Off, 1..26 => A..Z
-    int move=19;          // 'T'
-    int primarySlot=-1;   // -1=Auto/Unlinked, 0..15 => SkillBarSlot
-    int secondarySlot=-1; // -1=Auto/Unlinked, 0..15 => SkillBarSlot
+    int inputMode=MoveWasd; // 0=WASD (W/A/S/D), 1=Click to Move
+    int primary=16;         // 'Q' (0..25 => A..Z)
+    int secondary=0;        // 0=Off, 1..26 => A..Z
+    int move=19;            // 'T' (used in Click to Move mode)
+    int primarySlot=-1;     // -1=Auto/Unlinked, 0..15 => SkillBarSlot
+    int secondarySlot=-1;   // -1=Auto/Unlinked, 0..15 => SkillBarSlot
     int radius=65;
-    int delay=350;        // ms cast interval
-    int moveDelay=180;    // ms move tap interval (when holdToMove is off)
-    int castHoldMs=35;    // ms real key-hold duration so PoE2 registers every cast
+    int delay=350;          // ms cast interval
+    int moveDelay=180;      // ms move tap interval (when Click-to-Move + tap mode)
+    int castHoldMs=35;      // ms real key-hold duration so PoE2 registers every cast
     int look=24;
-    int navMode=0;        // NavAuto
+    int navMode=0;          // NavAuto
     bool endgameOnly=false;
-    bool holdToMove=true; // smooth continuous move-key hold while navigating
-    bool waitForCast=true;// respect SDK ActorAction casting flag
+    bool holdToMove=true;   // smooth continuous move-key hold in Click-to-Move mode
+    bool waitForCast=true;  // respect SDK ActorAction casting flag
     bool preview=true;
     bool mapRoute=true;
     bool showHud=true;
 
     void clamp(){
+        inputMode=high(0,low(1,inputMode));
         primary=high(0,low(25,primary));
         secondary=high(0,low(26,secondary));
         move=high(0,low(25,move));
@@ -143,6 +157,7 @@ struct WalkerConfig {
         const wchar_t tail[]=L"\\Walker.ini";
         if(!Hotkeys::makeIniPath(dir,tail,sizeof(tail),file))return false;
         bool ok=true;
+        ok&=Hotkeys::writeInt(file,L"InputMode",inputMode);
         ok&=Hotkeys::writeInt(file,L"Primary",primary);
         ok&=Hotkeys::writeInt(file,L"Secondary",secondary);
         ok&=Hotkeys::writeInt(file,L"Move",move);
@@ -168,6 +183,7 @@ struct WalkerConfig {
         wchar_t file[1024];
         const wchar_t tail[]=L"\\Walker.ini";
         if(!Hotkeys::makeIniPath(dir,tail,sizeof(tail),file))return;
+        inputMode    =(int)GetPrivateProfileIntW(L"Walker",L"InputMode",inputMode,file);
         primary      =(int)GetPrivateProfileIntW(L"Walker",L"Primary",primary,file);
         secondary    =(int)GetPrivateProfileIntW(L"Walker",L"Secondary",secondary,file);
         move         =(int)GetPrivateProfileIntW(L"Walker",L"Move",move,file);

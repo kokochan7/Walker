@@ -1,7 +1,7 @@
 PASS shared Universal CRT heap imports (api-ms-win-crt-heap-l1-1-0.dll) and no legacy msvcrt dependency
 PASS Windows x64 COFF DLL exports (CreatePlugin, DestroyPlugin, PluginSDK_AttachHost, PluginSDK_BindImGui, PluginSDK_GetInfo)
 PASS Windows x64 Checks.cpp compilation clean
-PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.0.0
+PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.0.1
 PASS Grid builds 2x2 coarse & visited grids
 PASS Long path uses 2x2 coarse A*
 PASS 2x2 coarse A* detours wall rapidly
@@ -10,17 +10,28 @@ PASS O(1) generation-stamped reset increments generation
 PASS Walker starts armed (hold-to-run ready without extra click)
 PASS SDK v6 tail capabilities detected cleanly
 PASS EventsService subscribed to AREA_CHANGE
-PASS Separate Menu Window does NOT block holding Run key; AreaGraph boss room routed & SendInput fired!
-PASS Smooth hold-to-move holds Move key ('T') down continuously
-PASS SendInput populates real hardware scan code (MapVirtualKeyW) on KEY_DOWN
-PASS Left mouse click pauses & releases held Move key WITHOUT disarming
+PASS WASD Up -> W
+PASS WASD Down -> S
+PASS WASD Left -> A
+PASS WASD Right -> D
+PASS WASD Up-Right -> WD
+PASS WASD Up-Left -> WA
+PASS WASD Down-Right -> SD
+PASS WASD Down-Left -> SA
+PASS WASD delta-diff only releases dropped key ('S') while keeping 'D' held
+PASS WASD releaseAll clears held mask
+PASS WASD default mode + Separate Menu Window routes AreaGraph boss room & sends W/A/S/D keys!
+PASS WASD holds S+D diagonally toward down-right boss room (184,184)
+PASS WASD SendInput populates real hardware scan code (MapVirtualKeyW) on KEY_DOWN
+PASS WASD mode rejects skill key conflicting with W/A/S/D
+PASS Left mouse click pauses & releases held WASD keys WITHOUT disarming
 PASS Focus loss pauses WITHOUT disarming
 PASS Host automation pauses input WITHOUT disarming
 PASS Entering hideout pauses WITHOUT disarming
 PASS EventsService area change reloads walkable + height grids & releases handles WITHOUT disarming
-PASS Automatically resumes running immediately after area change / focus recovery!
-PASS Releasing Run key immediately releases held Move key
-PASS DPI-scaled client rect succeeds cleanly
+PASS Automatically resumes WASD movement immediately after area change / focus recovery!
+PASS Releasing Run key immediately releases held WASD keys
+PASS Click-to-Move mode + DPI-scaled client rect holds Move key ('T') cleanly
 PASS Combat prioritizes Rare monster over slightly closer Normal
 PASS Switching to combat immediately releases held Move key
 PASS Cast presses Primary key DOWN and holds it (not 0ms tap)
@@ -37,4 +48,4 @@ PASS Emergency Stop disarms Walker and releases all held keys
 PASS Walker.ini & Space hotkey persist cleanly across reload
 PASS OnDisable unsubscribes all EventsService listeners
 
-SUMMARY: 35 passed, 0 failed
+SUMMARY: 46 passed, 0 failed

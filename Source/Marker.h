@@ -88,7 +88,8 @@ static void drawWorldMarker(ImGuiContext* g,const Logic& b){
 // Compact live HUD window using POEFixer 366+ InfoWindow (native gear menu, lock,
 // detachable out-of-game placement, host-persisted position) with plain ImGui fallback.
 static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool armed,
-                          bool running,const char* holdReason,const char* runKeyName){
+                          bool running,const char* holdReason,const char* runKeyName,
+                          const char* moveTag=nullptr){
     if(!showHud||!*showHud||!b.h)return;
     const int flags=ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoNav;
     bool hostBegan=false,plainBegan=false,visible=false;
@@ -124,7 +125,11 @@ static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool ar
         const char* stateText=!armed?"DISARMED":
                                running?(b.intent==1?"COMBAT":b.intent==2?"WALKING":"ACTIVE"):
                                holdReason?"PAUSED":"READY";
-        ImGui::TextColored(pillCol,"%s",stateText);
+        if(running&&b.intent==2&&moveTag&&moveTag[0]){
+            ImGui::TextColored(pillCol,"%s [%s]",stateText,moveTag);
+        }else{
+            ImGui::TextColored(pillCol,"%s",stateText);
+        }
         ImGui::SameLine();
         ImGui::TextDisabled("[Hold %s]",runKeyName?runKeyName:"F8");
 

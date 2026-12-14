@@ -1,4 +1,12 @@
-Walker 2.0.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 2.0.1     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 2.0.1
+- Added native 8-way WASD movement support (default input method) with angular
+  hysteresis, atomic delta-diff W/A/S/D key updates, real hardware scan codes,
+  guaranteed key release, and live direction indicator ([W], [WD], etc.) in the
+  HUD and Diagnostics.
+- Supports switching between "WASD (W / A / S / D)" and "Click to Move" directly
+  in Settings -> Navigation & Pathfinding (persisted in Walker.ini).
 
 What's new in 2.0.0
 - Fixed the hold-to-run bugs that prevented Walker from sending input:
@@ -10,8 +18,8 @@ What's new in 2.0.0
   * Real hardware scan codes (MapVirtualKeyW) + non-blocking key-hold duration
     (default 35 ms) replace 0 ms key taps so Path of Exile 2 reliably registers
     every cast and movement command.
-  * Smooth continuous hold-to-move mode steers smoothly along the path without
-    stuttering (automatically releasing the move key on combat, release, or pause).
+  * Smooth continuous hold-to-move mode (for Click-to-Move) steers smoothly along
+    the path without stuttering.
   * DPI-safe proportional coordinate scaling replaces strict client-size rejection.
   * No longer requires sibling AltRadar endgame.json or Map* area IDs to operate.
 - Full POEFixer SDK v6 utilization & efficiency optimizations:
@@ -33,10 +41,10 @@ What's new in 2.0.0
 
 Installation
 1. Exit POEFixer. Extract Walker.zip alongside Fixer.exe so the DLL is at
-   Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.0.0 in Settings.
-3. Verify your Primary spell (default Q), Move only (default T), and Hold to run
-   hotkey (default F8; Emergency stop F10).
+   Plugins\Walker\Walker.dll (or update via Plugins -> Add from GitHub).
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.0.1 in Settings.
+3. Choose your In-game input method (WASD by default, or Click to Move), verify
+   Primary spell (default Q), and Hold to run hotkey (default F8; Emergency stop F10).
 4. Enter any combat area (map or campaign), focus the game, and hold F8 to run.
    Release F8 to stop immediately. Press F10 to disarm at any time.
 
