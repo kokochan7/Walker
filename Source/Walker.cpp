@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.1.0";
+static constexpr char version[]="2.2.0";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -22,10 +22,11 @@ static inline bool keyDown(int k){return k>0&&(GetAsyncKeyState(k)&0x8000)!=0;}
 
 // Temporary user-input blockers (mouse clicks, modifiers, chat/menu keys).
 // Never permanently disarms Walker — simply pauses synthetic input until released.
-static inline bool userInputBusy(const Hotkeys& bind,int dodgeKey){
+static inline bool userInputBusy(const Hotkeys& bind,int dodgeKey,int interactKey=0,int pulsedMouseBtn=0){
     static const int kBlock[]={0x1b,0x0d,0x09,0x11,0x12,0x5b,0x5c,0x01,0x02};
     for(int k:kBlock){
-        if(k!=bind.run&&k!=dodgeKey&&keyDown(k))return true;
+        if(k==0x01&&pulsedMouseBtn==1)continue;
+        if(k!=bind.run&&k!=dodgeKey&&k!=interactKey&&keyDown(k))return true;
     }
     return false;
 }
@@ -43,6 +44,7 @@ static inline bool focused(const SnapshotAbi& s){
 //   - WASD 8-way keyboard movement + simultaneous WASD kiting while casting
 //   - Click-to-Move cursor + Move-only key hold/tap + stutter-step kiting
 //   - Directional Dodge Roll (Space / custom key) with hardware scan codes
+//   - World interactable Left Click or custom Interact keybind
 struct InputDriver {
     static constexpr unsigned char kWasdW=0x01;
     static constexpr unsigned char kWasdS=0x02;
@@ -53,6 +55,7 @@ struct InputDriver {
     unsigned char heldWasdMask=0;
     U64 lastWasdChangeAt=0;
     int pulsedKey=0;
+    int pulsedMouseBtn=0; // 0=none, 1=LMB
     U64 pulseReleaseAt=0;
     U64 lastMouseAt=0;
     unsigned sentCount=0;
@@ -68,6 +71,13 @@ struct InputDriver {
         in.k.key=(unsigned short)vk;
         in.k.scan=scanOf(vk);
         in.k.flags=up?2u:0u; // KEYEVENTF_KEYUP = 2
+        return SendInput(1,&in,sizeof(RGInput))==1;
+    }
+
+    static bool sendMouseLeft(bool up){
+        RGInput in{};
+        in.type=0; // INPUT_MOUSE
+        in.m.flags=up?0x0004u:0x0002u; // MOUSEEVENTF_LEFTUP : MOUSEEVENTF_LEFTDOWN
         return SendInput(1,&in,sizeof(RGInput))==1;
     }
 
@@ -148,7 +158,7 @@ struct InputDriver {
     }
 
     bool walkWasd(float playerX,float playerY,float aimX,float aimY,U64 now,bool allowDuringPulse=false){
-        if(pulsedKey&&!allowDuringPulse)return true;
+        if((pulsedKey||pulsedMouseBtn)&&!allowDuringPulse)return true;
         if(heldMoveKey){sendKeyEvent(heldMoveKey,true);heldMoveKey=0;}
         unsigned char desired=computeWasdMask(aimX-playerX,aimY-playerY,heldWasdMask);
         if(desired!=heldWasdMask&&(heldWasdMask==0||desired==0||now-lastWasdChangeAt>=25)){
@@ -181,6 +191,10 @@ struct InputDriver {
             sendKeyEvent(pulsedKey,true);
             pulsedKey=0;pulseReleaseAt=0;
         }
+        if(pulsedMouseBtn&&now>=pulseReleaseAt){
+            sendMouseLeft(true);
+            pulsedMouseBtn=0;pulseReleaseAt=0;
+        }
     }
 
     void releaseMove(){
@@ -193,6 +207,7 @@ struct InputDriver {
 
     void releaseAll(){
         if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
+        if(pulsedMouseBtn){sendMouseLeft(true);pulsedMouseBtn=0;pulseReleaseAt=0;}
         releaseMove();
     }
 
@@ -203,6 +218,7 @@ struct InputDriver {
         if(!keepWasd)releaseMove();
         else if(heldMoveKey){sendKeyEvent(heldMoveKey,true);heldMoveKey=0;}
         if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
+        if(pulsedMouseBtn){sendMouseLeft(true);pulsedMouseBtn=0;pulseReleaseAt=0;}
         long dx=0,dy=0;
         if(!toVirtualScreen(s,aimX,aimY,dx,dy))return false;
         RGInput batch[2]={};
@@ -221,6 +237,44 @@ struct InputDriver {
         return true;
     }
 
+    // Interact with a world object (Chest, Shrine, Effigy, Supplies, Pot, etc.):
+    // moves cursor onto the object and sends Left Click (interactKey==0) or custom Interact key.
+    bool interactAt(const SnapshotAbi& s,float aimX,float aimY,int interactKey,int holdMs,U64 now){
+        releaseMove();
+        if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
+        if(pulsedMouseBtn){sendMouseLeft(true);pulsedMouseBtn=0;pulseReleaseAt=0;}
+        long dx=0,dy=0;
+        if(!toVirtualScreen(s,aimX,aimY,dx,dy))return false;
+        if(interactKey<=0){
+            RGInput batch[2]={};
+            batch[0].type=0;
+            batch[0].m.x=dx;batch[0].m.y=dy;
+            batch[0].m.flags=0xC001;
+            batch[1].type=0;
+            batch[1].m.flags=0x0002; // MOUSEEVENTF_LEFTDOWN
+            if(SendInput(2,batch,sizeof(RGInput))<2)return false;
+            pulsedMouseBtn=1;
+            pulseReleaseAt=now+(U64)high(20,holdMs);
+            lastMouseAt=now;
+            ++sentCount;
+            return true;
+        }
+        RGInput batch[2]={};
+        batch[0].type=0;
+        batch[0].m.x=dx;batch[0].m.y=dy;
+        batch[0].m.flags=0xC001;
+        batch[1].type=1;
+        batch[1].k.key=(unsigned short)interactKey;
+        batch[1].k.scan=scanOf(interactKey);
+        batch[1].k.flags=0;
+        if(SendInput(2,batch,sizeof(RGInput))<2)return false;
+        pulsedKey=interactKey;
+        pulseReleaseAt=now+(U64)high(20,holdMs);
+        lastMouseAt=now;
+        ++sentCount;
+        return true;
+    }
+
     // Directional Dodge Roll:
     // - WASD mode: sets W/A/S/D toward safe escape direction, then taps dodgeKey (e.g. Space).
     // - Click-to-Move mode: moves cursor to safe escape point, then taps dodgeKey.
@@ -228,6 +282,7 @@ struct InputDriver {
                    float escapeX,float escapeY,int dodgeKey,U64 now){
         if(dodgeKey<=0)return false;
         if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
+        if(pulsedMouseBtn){sendMouseLeft(true);pulsedMouseBtn=0;pulseReleaseAt=0;}
         if(heldMoveKey){sendKeyEvent(heldMoveKey,true);heldMoveKey=0;}
 
         if(inputMode==MoveWasd){
@@ -257,7 +312,7 @@ struct InputDriver {
 
     // Click-to-Move: continuously hold the Move key while steering cursor, or pulse-tap.
     bool walkTo(const SnapshotAbi& s,float aimX,float aimY,int moveKey,bool holdMode,int holdMs,U64 now){
-        if(pulsedKey)return true;
+        if(pulsedKey||pulsedMouseBtn)return true;
         releaseWasd();
         long dx=0,dy=0;
         if(!toVirtualScreen(s,aimX,aimY,dx,dy))return false;
@@ -316,7 +371,7 @@ struct Walker final : PluginV6 {
     uint64_t detachEventTok=0;
     volatile int detachedFlag=0;
 
-    // capture: 0=none, 1=run key, 2=emergency stop, 3=dodge roll key
+    // capture: 0=none, 1=run key, 2=emergency stop, 3=dodge roll key, 4=interact key
     int capture=0;
     const char* note=nullptr;
     const char* holdReason=nullptr;
@@ -325,9 +380,11 @@ struct Walker final : PluginV6 {
     bool armed=true,toggledOn=false,prevRunDown=false,released=true;
     bool second=false,live=false,runningNow=false;
     U64 nextCastAt=0,nextMoveAt=0,nextDodgeAt=0,lastDodgeAt=0;
+    U64 nextInteractAt=0,interactApproachAt=0;
     U64 lastLogicTick=0,progressAt=0,stamp=0,stampAt=0,settingsUntil=0;
     Cell anchor{};
-    unsigned stallCount=0,dodgeCount=0;
+    unsigned interactApproachId=0;
+    unsigned stallCount=0,dodgeCount=0,interactCount=0;
 
     const char* GetName()const override {return "Walker";}
 
@@ -343,12 +400,19 @@ struct Walker final : PluginV6 {
         b.dodgeDamagePct=cfg.dodgeDamagePct;
         b.dodgeOnHazard=cfg.dodgeOnHazard;
         b.dodgeOnThreat=cfg.dodgeOnThreat;
+        b.interactEnabled=cfg.interactEnabled;
+        b.interactRange=cfg.interactRange;
+        b.interactShrines=cfg.interactShrines;
+        b.interactChests=cfg.interactChests;
+        b.interactPots=cfg.interactPots;
+        b.interactSpecial=cfg.interactSpecial;
     }
 
     void disarm(const char* why=nullptr){
         input.releaseAll();
         armed=false;toggledOn=false;runningNow=false;second=false;progressAt=0;
-        nextCastAt=nextMoveAt=0;
+        interactApproachId=0;interactApproachAt=0;
+        nextCastAt=nextMoveAt=nextInteractAt=0;
         holdReason=why;
     }
 
@@ -356,6 +420,7 @@ struct Walker final : PluginV6 {
         input.releaseAll();
         runningNow=false;
         progressAt=0;
+        interactApproachId=0;interactApproachAt=0;
         holdReason=why;
     }
 
@@ -400,10 +465,11 @@ struct Walker final : PluginV6 {
         capture=0;note=nullptr;holdReason=nullptr;
         armed=true;toggledOn=false;prevRunDown=false;released=true;runningNow=false;
         live=true;lastLogicTick=stamp=stampAt=nextDodgeAt=lastDodgeAt=0;
-        detachedFlag=0;stallCount=dodgeCount=0;
+        nextInteractAt=interactApproachAt=0;interactApproachId=0;
+        detachedFlag=0;stallCount=dodgeCount=interactCount=0;
         subscribeEvents();
         reload();
-        b.logInfo("Walker 2.1.0 enabled");
+        b.logInfo("Walker 2.2.0 enabled");
     }
 
     void OnDisable()override{
@@ -428,8 +494,9 @@ struct Walker final : PluginV6 {
         int p='A'+cfg.primary;
         int s=cfg.secondary?'A'+cfg.secondary-1:0;
         int d=cfg.dodgeEnabled?cfg.dodgeKey:0;
-        if(cfg.inputMode==MoveWasd)return bind.validWasd(p,s,d);
-        return bind.valid(p,s,'A'+cfg.move,d);
+        int it=(cfg.interactEnabled&&cfg.interactKey>0)?cfg.interactKey:0;
+        if(cfg.inputMode==MoveWasd)return bind.validWasd(p,s,d,it);
+        return bind.valid(p,s,'A'+cfg.move,d,it);
     }
 
     static void beginCard(const char* id){
@@ -450,24 +517,30 @@ struct Walker final : PluginV6 {
             int k=Hotkeys::pressed();
             if(k){
                 if(k>0){
-                    Hotkeys oldBind=bind;
-                    int oldDodge=cfg.dodgeKey;
-                    if(capture==1)bind.run=k;
-                    else if(capture==2)bind.halt=k;
-                    else if(capture==3)cfg.dodgeKey=k;
-                    if(!validKeys()){
-                        bind=oldBind;cfg.dodgeKey=oldDodge;
-                        note="Key already used or conflicts with W/A/S/D. Choose another.";
+                    if((capture==3||capture==4)&&k>=4&&k<=6){
+                        note="Use a keyboard key for Dodge/Interact (Mouse 3-5 are for Run/Stop).";
                     }else{
-                        SaveSettings();
-                        note="Hotkey updated and saved.";
+                        Hotkeys oldBind=bind;
+                        int oldDodge=cfg.dodgeKey;
+                        int oldInteract=cfg.interactKey;
+                        if(capture==1)bind.run=k;
+                        else if(capture==2)bind.halt=k;
+                        else if(capture==3)cfg.dodgeKey=k;
+                        else if(capture==4)cfg.interactKey=k;
+                        if(!validKeys()){
+                            bind=oldBind;cfg.dodgeKey=oldDodge;cfg.interactKey=oldInteract;
+                            note="Key already used or conflicts with W/A/S/D. Choose another.";
+                        }else{
+                            SaveSettings();
+                            note="Hotkey updated and saved.";
+                        }
                     }
                 }else note="Binding cancelled.";
                 capture=0;
                 input.releaseAll();
             }
         }
-        char a[16],bkey[16],dkey[16];
+        char a[16]={},bkey[16]={},dkey[16]={};
         if(ImGui::Button(cfg.toggleMode?"Toggle to run###btnRun":"Hold to run###btnRun")){
             input.releaseAll();toggledOn=false;capture=1;note=nullptr;
         }
@@ -484,8 +557,8 @@ struct Walker final : PluginV6 {
         ImGui::SameLine();ImGui::TextUnformatted(capture==3?"Press key...":Hotkeys::label(cfg.dodgeKey,dkey));
 
         if(ImGui::Button("Reset hotkeys###btnResetHk")){
-            input.releaseAll();toggledOn=false;capture=0;bind=Hotkeys{};cfg.dodgeKey=0x20;SaveSettings();
-            note="Defaults restored (Run: F8, Stop: F10, Dodge: Space).";
+            input.releaseAll();toggledOn=false;capture=0;bind=Hotkeys{};cfg.dodgeKey=0x20;cfg.interactKey=0;SaveSettings();
+            note="Defaults restored (Run: F8, Stop: F10, Dodge: Space, Interact: Left Click).";
         }
         ImGui::SameLine();
         if(ImGui::Button("Save settings###btnSave")){
@@ -517,11 +590,11 @@ struct Walker final : PluginV6 {
 
         // --- Status & Control Card ---
         beginCard("##walkerStatus");
-        char runLbl[16],stopLbl[16];
-        Hotkeys::label(bind.run,runLbl);
-        Hotkeys::label(bind.halt,stopLbl);
+        char runLbl[16]={},stopLbl[16]={};
+        const char* runTxt=Hotkeys::label(bind.run,runLbl);
+        const char* stopTxt=Hotkeys::label(bind.halt,stopLbl);
         if(!validKeys()){
-            ImGui::TextColored({1,.45f,.35f,1},"Key binding conflict detected (check W/A/S/D, skills, and Dodge Roll).");
+            ImGui::TextColored({1,.45f,.35f,1},"Key binding conflict detected (check W/A/S/D, skills, Dodge & Interact).");
         }else{
             if(ImGui::Checkbox("Enable Walker###armed",&armed)){
                 if(!armed)disarm("Disarmed in settings");
@@ -536,9 +609,9 @@ struct Walker final : PluginV6 {
             }
         }
         if(cfg.toggleMode){
-            ImGui::TextDisabled("Press %s in game to toggle ON / OFF. %s disarms immediately.",runLbl,stopLbl);
+            ImGui::TextDisabled("Press %s in game to toggle ON / OFF. %s disarms immediately.",runTxt,stopTxt);
         }else{
-            ImGui::TextDisabled("Hold %s in game to run. Release to stop immediately. %s disarms.",runLbl,stopLbl);
+            ImGui::TextDisabled("Hold %s in game to run. Release to stop immediately. %s disarms.",runTxt,stopTxt);
         }
         ImGui::Text("Area: %s%s%s",
             b.areaName[0]?b.areaName:(b.area[0]?b.area:"Not in playable area"),
@@ -599,6 +672,36 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
+        // --- Auto-Interact Card (Chests, Shrines, Supplies, Pots, Effigies) ---
+        beginCard("##walkerInteract");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Auto-Interact (Chests, Shrines, Pots, Effigies)");
+        ImGui::Separator();
+        changed|=ImGui::Checkbox("Auto-interact with nearby objects when in range###interactOn",&cfg.interactEnabled);
+        if(cfg.interactEnabled){
+            changed|=ImGui::SliderInt("Interact range###interactRange",&cfg.interactRange,10,60,"%d cells");
+            changed|=ImGui::Checkbox("Shrines###intShrine",&cfg.interactShrines);
+            ImGui::SameLine(0.f,16.f);
+            changed|=ImGui::Checkbox("Chests, Strongboxes & Supplies###intChest",&cfg.interactChests);
+            changed|=ImGui::Checkbox("Pots, Urns & Breakables###intPot",&cfg.interactPots);
+            ImGui::SameLine(0.f,16.f);
+            changed|=ImGui::Checkbox("Effigies, Altars & Wisps###intSpec",&cfg.interactSpecial);
+            char ikey[16]={};
+            if(ImGui::Button("Interact action###btnInteract")){
+                input.releaseAll();toggledOn=false;capture=4;note=nullptr;
+            }
+            ImGui::SameLine();
+            ImGui::TextUnformatted(capture==4?"Press key...":Hotkeys::label(cfg.interactKey,ikey));
+            if(cfg.interactKey!=0){
+                ImGui::SameLine(0.f,12.f);
+                if(ImGui::Button("Use Left Click###btnIntLmb")){
+                    cfg.interactKey=0;capture=0;changed=true;
+                    note="Interact action reset to Left Click.";
+                }
+            }
+        }
+        endCard();
+        ImGui::Spacing();
+
         // --- Navigation & Pathfinding Card ---
         beginCard("##walkerNav");
         ImGui::TextColored({.38f,.91f,.75f,1},"Navigation & Pathfinding");
@@ -646,14 +749,14 @@ struct Walker final : PluginV6 {
         // --- Diagnostics Card ---
         if(ImGui::CollapsingHeader("Diagnostics & SDK Telemetry###diag")){
             beginCard("##walkerDiag");
-            ImGui::Text("Mode: %s / %s  activeWASD=[%s]  sentInputs=%u  dodges=%u  stalls=%u",
+            ImGui::Text("Mode: %s / %s  activeWASD=[%s]  sentInputs=%u  dodges=%u  interacts=%u  stalls=%u",
                 cfg.toggleMode?"Toggle":"Hold",
                 cfg.inputMode==MoveWasd?"WASD":"Click-to-Move",
                 input.heldWasdMask?InputDriver::wasdLabel(input.heldWasdMask):"-",
-                input.sentCount,dodgeCount,stallCount);
-            ImGui::Text("Evasion: hazards=%d (inHazard=%s)  kite=%s  threat=%s  burstDmg=%d%%",
+                input.sentCount,dodgeCount,interactCount,stallCount);
+            ImGui::Text("Evasion: hazards=%d (inHazard=%s)  kite=%s  threat=%s  burstDmg=%d%%  nearbyInteract=%d",
                 b.nHazard,b.inHazard?"YES":"no",b.needKite?"YES":"no",
-                b.incomingThreat?"YES":"no",b.damageBurstPct);
+                b.incomingThreat?"YES":"no",b.damageBurstPct,b.nInteract);
             ImGui::Text("SDK v6 Services: Rooms=%s  GroundEffect=%s  ActorAction=%s  Pathfinding=%s  HeightGrid=%s",
                 b.sdkHasRooms?"ON":"off",b.sdkHasGroundEffect?"ON":"off",
                 b.sdkHasActorAction?"ON":"off",b.sdkHasPathfinding?"ON":"off",
@@ -735,6 +838,7 @@ struct Walker final : PluginV6 {
             input.releaseAll();
             b.reset();
             progressAt=0;
+            interactApproachId=0;interactApproachAt=0;
         }
 
         bool runDown=keyDown(bind.run);
@@ -757,6 +861,7 @@ struct Walker final : PluginV6 {
                     input.releaseAll();
                     second=false;
                     progressAt=0;
+                    interactApproachId=0;interactApproachAt=0;
                 }
             }
             prevRunDown=runDown;
@@ -766,6 +871,7 @@ struct Walker final : PluginV6 {
                 released=true;
                 second=false;
                 progressAt=0;
+                interactApproachId=0;interactApproachAt=0;
                 input.releaseMove();
             }
         }
@@ -818,7 +924,7 @@ struct Walker final : PluginV6 {
             pauseTick("Game window not focused");
             return;
         }
-        if(userInputBusy(bind,cfg.dodgeEnabled?cfg.dodgeKey:0)){
+        if(userInputBusy(bind,cfg.dodgeEnabled?cfg.dodgeKey:0,cfg.interactEnabled?cfg.interactKey:0,input.pulsedMouseBtn)){
             pauseTick("User input / modifier held");
             return;
         }
@@ -851,6 +957,7 @@ struct Walker final : PluginV6 {
         // --- Priority 1: Combat + Kiting + Ground Effect Synergy ---
         if(b.intent==1){
             progressAt=0;
+            interactApproachId=0;interactApproachAt=0;
             bool shouldEvadeOrKite=(b.inHazard||b.needKite)&&b.hasKiteAim;
 
             if(cfg.inputMode==MoveWasd){
@@ -892,6 +999,51 @@ struct Walker final : PluginV6 {
             }
             return;
         }
+
+        // --- Priority 1.5: World Interactables (Chests, Shrines, Effigies, Supplies, Pots) ---
+        if(b.intent==3){
+            progressAt=0;
+            const int clickDistSq=Logic::kInteractClickDist*Logic::kInteractClickDist;
+            if(b.interactDistSq<=clickDistSq){
+                interactApproachId=0;
+                interactApproachAt=0;
+                if(now>=nextInteractAt&&!input.pulsedKey&&!input.pulsedMouseBtn){
+                    if(input.interactAt(b.snap,b.aimX,b.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
+                        b.recordInteractAttempt(b.interactId,now);
+                        nextInteractAt=now+350;
+                        ++interactCount;
+                    }
+                }else{
+                    input.releaseMove();
+                }
+                return;
+            }
+
+            // Step closer to the interactable (with 2.0s anti-stuck timeout so Walker never loops).
+            if(interactApproachId!=b.interactId){
+                interactApproachId=b.interactId;
+                interactApproachAt=now;
+            }else if(now-interactApproachAt>=2000){
+                input.releaseMove();
+                b.ignoreInteract(b.interactId,now,60000);
+                interactApproachId=0;
+                interactApproachAt=0;
+                return;
+            }
+
+            if(cfg.inputMode==MoveWasd){
+                input.walkWasd(ox,oy,b.aimX,b.aimY,now);
+                return;
+            }
+            int moveKey='A'+cfg.move;
+            if(!cfg.holdToMove&&now<nextMoveAt)return;
+            if(input.walkTo(b.snap,b.aimX,b.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+                if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
+            }
+            return;
+        }
+        interactApproachId=0;
+        interactApproachAt=0;
 
         // --- Priority 2: Navigation & Ground Effect Evasion ---
         if(b.intent==2){
@@ -937,12 +1089,12 @@ struct Walker final : PluginV6 {
         }
 
         if(cfg.showHud&&b.snap.is_attached){
-            char runLbl[16];
-            Hotkeys::label(bind.run,runLbl);
+            char runLbl[16]={};
+            const char* runTxt=Hotkeys::label(bind.run,runLbl);
             bool prevHud=cfg.showHud;
             const char* moveTag=(cfg.inputMode==MoveWasd)?InputDriver::wasdLabel(input.heldWasdMask):nullptr;
             bool recentDodge=(lastDodgeAt>0&&now>=lastDodgeAt&&now-lastDodgeAt<450);
-            drawHudWindow(this,b,&cfg.showHud,armed,runningNow,cfg.toggleMode,toggledOn,recentDodge,holdReason,runLbl,moveTag);
+            drawHudWindow(this,b,&cfg.showHud,armed,runningNow,cfg.toggleMode,toggledOn,recentDodge,holdReason,runTxt,moveTag);
             if(prevHud&&!cfg.showHud)SaveSettings();
         }
     }
@@ -963,7 +1115,7 @@ EXPORT const PluginInfoAbi* PluginSDK_GetInfo(){
         "Walker",
         version,
         "kokochan7",
-        "SDK v6 toggle-to-run WASD/Click-to-Move assistant with kiting, GroundEffect evasion & Dodge Roll."
+        "SDK v6 toggle-to-run WASD/Click-to-Move assistant: kiting, GroundEffect evasion, Dodge Roll & auto-interact."
     };
     return &info;
 }

@@ -1,7 +1,7 @@
 PASS shared Universal CRT heap imports (api-ms-win-crt-heap-l1-1-0.dll) and no legacy msvcrt dependency
 PASS Windows x64 COFF DLL exports (CreatePlugin, DestroyPlugin, PluginSDK_AttachHost, PluginSDK_BindImGui, PluginSDK_GetInfo)
 PASS Windows x64 Checks.cpp compilation clean
-PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.1.0
+PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.2.0
 PASS Grid builds 2x2 coarse & visited grids
 PASS Long path uses 2x2 coarse A*
 PASS 2x2 coarse A* detours wall rapidly
@@ -76,3 +76,36 @@ PASS Emergency Stop turns Toggle OFF, disarms, and releases all keys
 PASS Walker.ini persists toggleMode, kiteRange, dodgeKey, and dodgeCooldownMs
 
 SUMMARY: 24 passed, 0 failed
+
+PASS Hotkeys::label(Mouse 4) writes 'Mouse 4' into caller buffer (no gibberish)
+PASS Hotkeys::label(Mouse 5) writes 'Mouse 5' into caller buffer
+PASS Hotkeys::label(Middle) writes 'Middle' into caller buffer
+PASS Hotkeys::label(Space) writes 'Space' into caller buffer
+PASS Hotkeys::label(Shift) writes 'Shift' into caller buffer
+PASS Hotkeys::label(Tilde) writes '` (Tilde)' into caller buffer
+PASS Hotkeys::label(CapsLock) writes 'CapsLock' into caller buffer
+PASS Hotkeys::label(0) writes 'Left Click' into caller buffer
+PASS Hotkeys::label(F8) writes 'F8' into caller buffer
+PASS Hotkeys::label('F') writes 'F' into caller buffer
+PASS Rebinding Toggle-to-run to Mouse 4 toggles Walker ON
+PASS Detects nearby unopened chest as intent==3 InteractChest
+PASS Sends cursor move + MOUSEEVENTF_LEFTDOWN on nearby chest
+PASS Synthetic Left Click does NOT trigger userInputBusy pause
+PASS Timed release sends MOUSEEVENTF_LEFTUP cleanly
+PASS Opened chest (read_chest is_opened) is skipped
+PASS Shrine prioritized over nearby Effigy and Pot
+PASS Used shrine skipped; falls through to Effigy (InteractSpecial)
+PASS Activated Effigy skipped; falls through to Pot (InteractPot)
+PASS Disabling interactPots skips Pots/Urns
+PASS Safely excludes Area Transitions, NPCs, Items, Portals, Waypoints, and untargetable objects
+PASS Skips interactable sitting inside a damaging Ground Effect
+PASS Walks with WASD (D) to approach Supplies 25 cells away before clicking
+PASS Approach anti-stuck timeout ignores unreachable interactable after 2.0s
+PASS Blacklists interactable for 60s after 3 click attempts without disappearing
+PASS Custom interactKey 'F' passes validKeys()
+PASS interactKey 'W' rejected in WASD mode
+PASS Custom keyboard interactKey 'F' sends INPUT_KEYBOARD with hardware scancode
+PASS Walker.ini persists all 2.2.0 Auto-Interact settings cleanly
+PASS DrawSettings + DrawUI render cleanly with Mouse 4 binding & Auto-Interact card
+
+SUMMARY: 30 passed, 0 failed

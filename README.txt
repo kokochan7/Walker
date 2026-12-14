@@ -1,4 +1,20 @@
-Walker 2.1.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 2.2.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 2.2.0
+- Auto-Interact (Chests, Shrines, Effigies, Supplies, Pots, etc.):
+  * Automatically detects and clicks nearby Shrines, unopened Chests, Strongboxes,
+    Supplies, Caches, Pots/Urns/Breakables, Effigies, Altars, and Azmeri Wisps
+    when in range (configurable 10-60 cells, per-category toggles in Settings).
+  * Verifies live SDK component state (Chest, Shrine, Targetable, Transitionable)
+    so already-opened chests, used shrines, untargetable props, Portals, Waypoints,
+    NPCs, and Ground Effect hazards are always safely skipped.
+  * Supports Left Click (default) or a custom Interact keyboard binding, steps
+    closer when an object is slightly out of click reach, includes a 60s anti-stuck
+    ignore table, and displays a gold diamond marker + "INTERACTING" HUD status.
+- Fixed HUD & Settings gibberish hotkey text when rebinding Toggle-to-run / Stop
+  to Mouse 4, Mouse 5, Middle Click, Space, Shift, Tilde, or CapsLock:
+  Hotkeys::label now always populates the caller buffer instead of leaving it
+  uninitialized.
 
 What's new in 2.1.0
 - Toggle-to-run (default): press your Run hotkey (default F8) once to start
@@ -40,10 +56,12 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.1.0 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.2.0 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
-   Toggle to run (default F8), Emergency stop (default F10), and Dodge Roll (Space).
-4. Enter any combat area, focus the game, and press F8 to toggle Walker ON/OFF.
+   Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
+   and Auto-Interact categories.
+4. Enter any combat area, focus the game, and press F8 (or your custom hotkey) to
+   toggle Walker ON/OFF.
 
 Building from source
 Requires PowerShell 7 + Windows x64 Clang/LLD (or Linux Clang/LLD targeting

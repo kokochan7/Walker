@@ -19,6 +19,32 @@ struct Hazard {
     char type[32];
 };
 
+enum InteractKind : int {
+    InteractNone    = 0,
+    InteractShrine  = 1,
+    InteractChest   = 2, // Chests, Strongboxes, Supplies, Caches
+    InteractPot     = 3, // Pots, Urns, Barrels, Baskets, Crates, Bone Piles
+    InteractSpecial = 4, // Effigies, Reliquaries, Altars, Azmeri Wisps
+};
+
+struct InteractCand {
+    unsigned id;
+    int d;      // squared grid distance to player
+    int score;  // lower is higher priority
+    int kind;   // InteractKind
+    Cell p;
+    float x,y;
+    bool hasScreen;
+    uintptr_t chest,shrine,targetable,transitionable;
+};
+
+struct InteractRecord {
+    unsigned id;
+    int tries;
+    U64 lastTryAt;
+    U64 ignoreUntil;
+};
+
 struct GoalCand {
     Cell p;
     int kind; // GoalAreaRoom / GoalTile
@@ -76,6 +102,14 @@ struct Logic {
     bool dodgeOnHazard=true;
     bool dodgeOnThreat=true;
 
+    // Auto-interact configuration synced from WalkerConfig
+    bool interactEnabled=true;
+    int interactRange=30;
+    bool interactShrines=true;
+    bool interactChests=true;
+    bool interactPots=true;
+    bool interactSpecial=true;
+
     // SDK feature availability flags (detected cleanly via HostAbi::size_bytes)
     bool sdkHasAreaId=false;
     bool sdkHasRooms=false;
@@ -119,6 +153,19 @@ struct Logic {
     float kiteAimX=0,kiteAimY=0;
     float prevKiteDx=0,prevKiteDy=0;
 
+    // Nearby world interactables (Chests, Shrines, Effigies, Supplies, Pots)
+    static constexpr int kMaxInteract=12;
+    static constexpr int kMaxInteractRec=32;
+    static constexpr int kInteractClickDist=20; // cells within which clicking directly works
+    InteractCand interacts[kMaxInteract]={};
+    int nInteract=0;
+    InteractRecord interactRecs[kMaxInteractRec]={};
+    U64 scanNow=0;
+    unsigned interactId=0;
+    int interactKind=InteractNone;
+    int interactDistSq=0;
+    Cell interactCell{};
+
     // Goal tracking (supports multiple boss room/tile candidates without deadlocking)
     static constexpr int kMaxCands=8;
     GoalCand cands[kMaxCands]={};
@@ -141,7 +188,7 @@ struct Logic {
     bool hasPlayerScreen=false;
     unsigned aimId=0,stickyId=0;
     int aimRarity=0;
-    // 0 idle, 1 combat, 2 navigation / hazard evasion
+    // 0 idle, 1 combat, 2 navigation / hazard evasion, 3 world interactable
     int intent=0;
     float cachedScale=0;
 
@@ -173,9 +220,11 @@ struct Logic {
         nearestMonsterDist=0x3fffffff;
         candCount=0;goalKind=GoalNone;
         roomsTotal=roomsMatched=0;roomRevision=0;
-        nHit=nHazard=matched=tiles=intent=0;
+        nHit=nHazard=nInteract=matched=tiles=intent=0;
         lastScan=gridRetry=skillScanAt=uiScanAt=0;
         zone=0;aimId=stickyId=0;aimRarity=0;
+        interactId=0;interactKind=InteractNone;interactDistSq=0;
+        for(int i=0;i<kMaxInteractRec;++i)interactRecs[i]={};
         cachedScale=0;areaDirty=false;
         playerUsingAbility=playerMoving=deathScreenOpen=hostAutoActive=false;
         playerAnimId=0;gamePathNodes=0;barSkillCount=0;
@@ -316,6 +365,71 @@ struct Logic {
                glob("*ally*",typeId)||glob("*friendly*",typeId)||glob("*shrine*",typeId);
     }
 
+    static bool isExcludedInteractPath(const char* path){
+        if(!path||!path[0])return false;
+        return glob("*portal*",path)||glob("*waypoint*",path)||
+               glob("*checkpoint*",path)||glob("*areatransition*",path)||
+               glob("*stash*",path)||glob("*mapdevice*",path)||glob("*well*",path);
+    }
+
+    static bool isPotPath(const char* path){
+        if(!path||!path[0])return false;
+        return glob("*pot*",path)||glob("*urn*",path)||glob("*barrel*",path)||
+               glob("*basket*",path)||glob("*crate*",path)||glob("*jar*",path)||
+               glob("*vase*",path)||glob("*amphora*",path)||glob("*bonepile*",path)||
+               glob("*cairn*",path)||glob("*sack*",path)||glob("*breakable*",path)||
+               glob("*destructible*",path)||glob("*boulder*",path)||glob("*cocoon*",path);
+    }
+
+    static bool isSpecialInteractPath(const char* path){
+        if(!path||!path[0])return false;
+        return glob("*effigy*",path)||glob("*reliquary*",path)||
+               glob("*altar*",path)||glob("*wisp*",path);
+    }
+
+    bool isInteractIgnored(unsigned id,U64 now)const{
+        if(!id)return true;
+        for(int i=0;i<kMaxInteractRec;++i){
+            if(interactRecs[i].id==id&&now<interactRecs[i].ignoreUntil)return true;
+        }
+        return false;
+    }
+
+    int findOrAllocInteractSlot(unsigned id,U64 now){
+        int freeSlot=-1,oldestSlot=0;
+        U64 oldestAt=~(U64)0;
+        for(int i=0;i<kMaxInteractRec;++i){
+            if(interactRecs[i].id==id)return i;
+            if(!interactRecs[i].id||(interactRecs[i].ignoreUntil&&now>=interactRecs[i].ignoreUntil)){
+                if(freeSlot<0)freeSlot=i;
+            }
+            if(interactRecs[i].lastTryAt<oldestAt){
+                oldestAt=interactRecs[i].lastTryAt;
+                oldestSlot=i;
+            }
+        }
+        int slot=(freeSlot>=0)?freeSlot:oldestSlot;
+        interactRecs[slot]={id,0,0,0};
+        return slot;
+    }
+
+    void recordInteractAttempt(unsigned id,U64 now){
+        if(!id)return;
+        int slot=findOrAllocInteractSlot(id,now);
+        auto& r=interactRecs[slot];
+        if(r.lastTryAt&&now>r.lastTryAt&&now-r.lastTryAt>6000)r.tries=0;
+        ++r.tries;
+        r.lastTryAt=now;
+        if(r.tries>=3)r.ignoreUntil=now+60000;
+    }
+
+    void ignoreInteract(unsigned id,U64 now,U64 durationMs=60000){
+        if(!id)return;
+        int slot=findOrAllocInteractSlot(id,now);
+        interactRecs[slot].lastTryAt=now;
+        interactRecs[slot].ignoreUntil=now+durationMs;
+    }
+
     static int visitEntity(const EntityInfoAbi* e,const ComponentAddressesAbi* c,void* u){
         if(!e||!e->is_valid)return 1;
         auto& b=*(Logic*)u;
@@ -329,30 +443,103 @@ struct Logic {
                 b.addHazard(p,16.f,e->world_x,e->world_y,e->world_z,"DeliriumBomb");
                 return 1;
             }
+            // Never interact with items, players, NPCs, or area transitions.
             if(e->entity_type==PSDK_ENTITY_TYPE_ITEM||e->entity_type==PSDK_ENTITY_TYPE_PLAYER)return 1;
-            if(e->path_addr){
-                char buf[512];
-                // Read path only for checkpoint discovery or nearby ground-effect hazards.
-                bool wantHazard=b.avoidGroundEffects&&b.nHazard<kMaxHazards&&d<=55*55;
-                if((!b.hasCheckpoint||wantHazard)&&b.readStr(e->path_addr,buf,512)){
-                    if(!b.hasCheckpoint&&glob("Metadata/MiscellaneousObjects/Checkpoints/Checkpoint_Endgame_Boss*",buf)){
-                        b.checkpointPos=p;
-                        b.hasCheckpoint=true;
-                    }
-                    if(wantHazard&&(glob("*visibleservergroundeffect*",buf)||glob("*ground_effects*",buf)||glob("*volatile*",buf))){
-                        float scale=(b.cachedScale>=1.f&&b.cachedScale<50.f)?b.cachedScale:10.87f;
-                        float rGrid=14.f;
-                        char typeName[32]={};
-                        bool skip=false;
-                        if(b.sdkHasGroundEffect&&e->address){
-                            GroundEffectAbi ge{};
-                            if(b.h->read_ground_effect(e->address,&ge)&&ge.valid){
-                                b.readWStrNarrow(ge.type_id_addr,typeName,sizeof(typeName));
-                                if(isFriendlyGroundEffect(typeName))skip=true;
-                                if(ge.radius>10.f)rGrid=clampf(ge.radius/scale,8.f,38.f);
-                            }
+
+            bool wantHazard=b.avoidGroundEffects&&b.nHazard<kMaxHazards&&d<=55*55;
+            bool isInteractType=(e->entity_type==PSDK_ENTITY_TYPE_SHRINE||
+                                 e->entity_type==PSDK_ENTITY_TYPE_CHEST||
+                                 e->entity_type==PSDK_ENTITY_TYPE_AZMERI_WISP||
+                                 e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT||
+                                 (c&&(c->chest||c->shrine)));
+            bool blockedType=(e->entity_type==PSDK_ENTITY_TYPE_NPC||
+                              e->entity_type==PSDK_ENTITY_TYPE_AREA_TRANSITION);
+            bool wantInteract=b.interactEnabled&&!blockedType&&isInteractType&&
+                              c&&(c->targetable||c->chest||c->shrine)&&
+                              e->id&&!e->is_sleeping&&
+                              e->entity_state!=PSDK_ENTITY_STATE_USELESS&&
+                              d<=b.interactRange*b.interactRange&&
+                              !b.isInteractIgnored(e->id,b.scanNow);
+
+            char buf[512]={};
+            bool hasPath=false;
+            if(e->path_addr&&(!b.hasCheckpoint||wantHazard||wantInteract)){
+                hasPath=b.readStr(e->path_addr,buf,512);
+            }
+
+            if(hasPath){
+                if(!b.hasCheckpoint&&glob("Metadata/MiscellaneousObjects/Checkpoints/Checkpoint_Endgame_Boss*",buf)){
+                    b.checkpointPos=p;
+                    b.hasCheckpoint=true;
+                }
+                if(wantHazard&&(glob("*visibleservergroundeffect*",buf)||glob("*ground_effects*",buf)||glob("*volatile*",buf))){
+                    float scale=(b.cachedScale>=1.f&&b.cachedScale<50.f)?b.cachedScale:10.87f;
+                    float rGrid=14.f;
+                    char typeName[32]={};
+                    bool skip=false;
+                    if(b.sdkHasGroundEffect&&e->address){
+                        GroundEffectAbi ge{};
+                        if(b.h->read_ground_effect(e->address,&ge)&&ge.valid){
+                            b.readWStrNarrow(ge.type_id_addr,typeName,sizeof(typeName));
+                            if(isFriendlyGroundEffect(typeName))skip=true;
+                            if(ge.radius>10.f)rGrid=clampf(ge.radius/scale,8.f,38.f);
                         }
-                        if(!skip)b.addHazard(p,rGrid,e->world_x,e->world_y,e->world_z,typeName[0]?typeName:"GroundEffect");
+                    }
+                    if(!skip)b.addHazard(p,rGrid,e->world_x,e->world_y,e->world_z,typeName[0]?typeName:"GroundEffect");
+                    return 1;
+                }
+            }
+
+            // 2. Nearby world interactables: Shrines, Chests, Strongboxes, Supplies, Pots, Effigies, Wisps.
+            if(wantInteract){
+                if(hasPath&&isExcludedInteractPath(buf))return 1;
+                int kind=InteractNone;
+                bool highValueChest=(e->entity_subtype>=PSDK_ENTITY_SUBTYPE_CHEST_MAGIC&&
+                                     e->entity_subtype<=PSDK_ENTITY_SUBTYPE_OMEN_CHEST);
+
+                if(e->entity_type==PSDK_ENTITY_TYPE_SHRINE||c->shrine){
+                    if(b.interactShrines)kind=InteractShrine;
+                }else if(e->entity_type==PSDK_ENTITY_TYPE_CHEST||c->chest){
+                    if(e->is_chest_opened)return 1;
+                    if(highValueChest){
+                        if(b.interactChests)kind=InteractChest;
+                    }else if(hasPath&&isSpecialInteractPath(buf)){
+                        if(b.interactSpecial)kind=InteractSpecial;
+                    }else if(hasPath&&isPotPath(buf)){
+                        if(b.interactPots)kind=InteractPot;
+                    }else{
+                        if(b.interactChests)kind=InteractChest;
+                    }
+                }else if(e->entity_type==PSDK_ENTITY_TYPE_AZMERI_WISP){
+                    if(b.interactSpecial)kind=InteractSpecial;
+                }else if(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT&&c->targetable&&hasPath){
+                    if(isSpecialInteractPath(buf)){
+                        if(b.interactSpecial)kind=InteractSpecial;
+                    }else if(glob("*supplies*",buf)||glob("*supply*",buf)||glob("*cache*",buf)||
+                             glob("*chest*",buf)||glob("*strongbox*",buf)){
+                        if(b.interactChests)kind=InteractChest;
+                    }else if(glob("*pottery*",buf)||glob("*urn*",buf)||glob("*cairn*",buf)){
+                        if(b.interactPots)kind=InteractPot;
+                    }
+                }
+
+                if(kind!=InteractNone&&b.grid.clearSpellLine(b.player,p)){
+                    int score=d;
+                    if(kind==InteractShrine)score=d*5/10;
+                    else if(highValueChest)score=d*65/100;
+                    else if(kind==InteractSpecial)score=d*75/100;
+                    else if(kind==InteractChest)score=d*85/100;
+                    else score=d*120/100;
+
+                    if(b.nInteract<kMaxInteract||score<b.interacts[kMaxInteract-1].score){
+                        float sx=0,sy=0;
+                        bool hasScreen=b.h->render.world_to_screen(e->world_x,e->world_y,e->world_z,&sx,&sy)&&
+                                       b.safePoint(sx,sy);
+                        int i=low(b.nInteract,kMaxInteract-1);
+                        while(i>0&&b.interacts[i-1].score>score){b.interacts[i]=b.interacts[i-1];--i;}
+                        b.interacts[i]={e->id,d,score,kind,p,sx,sy,hasScreen,
+                                        c->chest,c->shrine,c->targetable,c->transitionable};
+                        if(b.nInteract<kMaxInteract)++b.nInteract;
                     }
                 }
             }
@@ -448,6 +635,59 @@ struct Logic {
         }
         if(!picked){stickyId=0;aimRarity=0;}
         return picked;
+    }
+
+    bool chooseInteract(U64 now){
+        interactId=0;
+        interactKind=InteractNone;
+        interactDistSq=0;
+        if(!interactEnabled||nInteract<=0)return false;
+
+        for(int i=0;i<nInteract;++i){
+            const InteractCand& t=interacts[i];
+            if(isInteractIgnored(t.id,now))continue;
+            // In Combat-Only mode, never walk toward distant props — only click if already in reach.
+            if(navMode==NavCombatOnly&&t.d>kInteractClickDist*kInteractClickDist)continue;
+
+            // Never walk into an active Ground Effect hazard to open a chest/pot.
+            if(avoidGroundEffects&&nHazard>0){
+                bool unsafe=false;
+                for(int j=0;j<nHazard;++j){
+                    float safeR=hazards[j].radius+3.f;
+                    if((float)dist(t.p,hazards[j].p)<=safeR*safeR){unsafe=true;break;}
+                }
+                if(unsafe)continue;
+            }
+
+            // Component-level state verification (skip opened chests, used shrines, untargetable props).
+            if(t.chest&&h->components.read_chest){
+                ChestAbi ch{};
+                if(h->components.read_chest(t.chest,&ch)&&ch.valid&&ch.is_opened)continue;
+            }
+            if(t.shrine&&h->components.read_shrine){
+                ShrineAbi sh{};
+                if(h->components.read_shrine(t.shrine,&sh)&&sh.valid&&sh.is_used)continue;
+            }
+            if(t.targetable&&h->components.read_targetable){
+                TargetableAbi tg{};
+                if(!h->components.read_targetable(t.targetable,&tg)||!tg.valid||!tg.is_targetable||tg.hidden_from_player)continue;
+            }
+            if(t.kind==InteractSpecial&&!t.chest&&!t.shrine&&t.transitionable&&h->components.read_transitionable){
+                TransitionableAbi tr{};
+                if(h->components.read_transitionable(t.transitionable,&tr)&&tr.valid&&tr.current_state>0)continue;
+            }
+
+            float sx=t.x,sy=t.y;
+            if(!t.hasScreen&&!projectCell(t.p,sx,sy))continue;
+
+            aimX=sx;aimY=sy;aimId=t.id;
+            interactId=t.id;
+            interactKind=t.kind;
+            interactDistSq=t.d;
+            interactCell=t.p;
+            return true;
+        }
+        return false;
     }
 
     void trackDamageBurst(U64 now){
@@ -873,9 +1113,14 @@ struct Logic {
         grid.markVisited(player,44);
         scanDestinations(now);
 
-        // Single-pass entity scan for combat targets, ground effects, checkpoints, and nearest monster.
+        // Single-pass entity scan for combat targets, ground effects, interactables, checkpoints, and nearest monster.
+        scanNow=now;
         nHit=0;
         nHazard=0;
+        nInteract=0;
+        interactId=0;
+        interactKind=InteractNone;
+        interactDistSq=0;
         hasLiveBoss=false;
         hasNearestMonster=false;
         nearestMonsterDist=0x3fffffff;
@@ -897,6 +1142,19 @@ struct Logic {
             aimX=kiteAimX;aimY=kiteAimY;
             intent=2;
             status="Evading ground effect";
+            return;
+        }
+
+        // Nearby unopened Chests, Shrines, Effigies, Supplies, Pots, etc.
+        if(interactEnabled&&chooseInteract(now)){
+            intent=3;
+            switch(interactKind){
+                case InteractShrine:  status="Activating Shrine"; break;
+                case InteractChest:   status="Opening Chest / Supplies"; break;
+                case InteractPot:     status="Breaking Pot / Urn"; break;
+                case InteractSpecial: status="Activating Effigy / Special"; break;
+                default:              status="Interacting"; break;
+            }
             return;
         }
 

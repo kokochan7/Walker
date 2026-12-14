@@ -1,0 +1,25 @@
+name: Publish Walker 2.2.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-2.2.0.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo '2ef6e947aec40d9df1b04f7087c7952b776e5d015d1fb7595f507142c42b274a  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo '0fda513d96536ecea425ae32f61e8a17908b1672da95c801c0498610403859e8  Walker.dll' | sha256sum -c -
+          gh release create v2.2.0 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 2.2.0' --notes 'Walker 2.2.0 adds Auto-Interact for nearby Shrines, Chests, Strongboxes, Supplies, Pots/Urns/Breakables, Effigies, Altars, and Azmeri Wisps (with live SDK Chest/Shrine/Targetable/Transitionable component verification, hazard-safe filtering, approach-then-click, 60s anti-stuck blacklist, Left Click or custom Interact keybind, and gold diamond marker + INTERACTING HUD status), and fixes HUD/Settings gibberish hotkey labels when binding Mouse 4/5, Middle Click, Space, Shift, Tilde, or CapsLock. Close POEFixer and update via Plugins -> Plugin Manager / Add from GitHub, or extract Walker.zip beside Fixer.exe. Confirm WALKER 2.2.0 in Settings.'

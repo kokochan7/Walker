@@ -96,6 +96,7 @@ static void drawWorldMarker(ImGuiContext* g,const Logic& b){
 
     if(!b.intent)return;
     ImU32 col=b.intent==1?IM_COL32(255,152,89,255):
+              b.intent==3?IM_COL32(255,215,90,255):
               b.inHazard?IM_COL32(255,100,90,255):IM_COL32(98,231,203,255);
     if(!marker(g,b.aimX,b.aimY,col)&&dl){
         dl->AddRectFilled({b.aimX-13,b.aimY-1},{b.aimX-5,b.aimY+1},col);
@@ -103,7 +104,13 @@ static void drawWorldMarker(ImGuiContext* g,const Logic& b){
         dl->AddRectFilled({b.aimX-1,b.aimY-13},{b.aimX+1,b.aimY-5},col);
         dl->AddRectFilled({b.aimX-1,b.aimY+5},{b.aimX+1,b.aimY+13},col);
     }
-    if(b.intent==2&&b.hasPlayerScreen&&dl){
+    if(b.intent==3&&dl){
+        const float r=10.f;
+        dl->AddQuad({b.aimX,b.aimY-r},{b.aimX+r,b.aimY},{b.aimX,b.aimY+r},{b.aimX-r,b.aimY},col,1.8f);
+        if(b.hasPlayerScreen){
+            dl->AddLine({b.playerScreenX,b.playerScreenY},{b.aimX,b.aimY},IM_COL32(255,215,90,130),1.5f);
+        }
+    }else if(b.intent==2&&b.hasPlayerScreen&&dl){
         dl->AddLine({b.playerScreenX,b.playerScreenY},{b.aimX,b.aimY},IM_COL32(98,231,203,115),1.5f);
     }
 }
@@ -143,12 +150,14 @@ static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool ar
     if(visible){
         ImVec4 pillCol=!armed?ImVec4(0.95f,0.35f,0.35f,1.f):
                         recentlyDodged?ImVec4(0.98f,0.85f,0.30f,1.f):
+                        (running&&b.intent==3)?ImVec4(1.0f,0.84f,0.35f,1.f):
                         running?ImVec4(0.32f,0.94f,0.55f,1.f):
                         holdReason?ImVec4(0.95f,0.72f,0.25f,1.f):
                         ImVec4(0.38f,0.86f,0.95f,1.f);
         const char* stateText=!armed?"DISARMED":
                                recentlyDodged?"DODGE ROLL":
                                running?(b.intent==1?(b.needKite||b.inHazard?"KITING":"COMBAT"):
+                                        b.intent==3?"INTERACTING":
                                         b.intent==2?(b.inHazard?"EVADING":"WALKING"):"ACTIVE"):
                                holdReason?"PAUSED":"STANDBY";
         if(running&&moveTag&&moveTag[0]){

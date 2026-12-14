@@ -10,16 +10,19 @@ struct Hotkeys {
                (k>=0x60&&k<=0x69)||(k>=4&&k<=6)||k==0x20||k==0xC0||k==0x14||k==0x10;
     }
 
-    bool valid(int a,int b,int move,int dodge=0)const{
+    bool valid(int a,int b,int move,int dodge=0,int interact=0)const{
         bool ok=supported(run)&&supported(halt)&&run!=halt&&run!=a&&run!=b&&run!=move&&
             halt!=a&&halt!=b&&halt!=move&&a!=move&&(!b||(a!=b&&move!=b));
         if(ok&&dodge){
             ok=supported(dodge)&&dodge!=run&&dodge!=halt&&dodge!=a&&dodge!=b&&dodge!=move;
         }
+        if(ok&&interact){
+            ok=supported(interact)&&interact!=run&&interact!=halt&&interact!=a&&interact!=b&&interact!=move&&(!dodge||interact!=dodge);
+        }
         return ok;
     }
 
-    bool validWasd(int a,int b,int dodge=0)const{
+    bool validWasd(int a,int b,int dodge=0,int interact=0)const{
         auto isWasd=[](int k){return k=='W'||k=='A'||k=='S'||k=='D';};
         bool ok=supported(run)&&supported(halt)&&run!=halt&&
             !isWasd(run)&&!isWasd(halt)&&!isWasd(a)&&(!b||!isWasd(b))&&
@@ -27,17 +30,21 @@ struct Hotkeys {
         if(ok&&dodge){
             ok=supported(dodge)&&!isWasd(dodge)&&dodge!=run&&dodge!=halt&&dodge!=a&&dodge!=b;
         }
+        if(ok&&interact){
+            ok=supported(interact)&&!isWasd(interact)&&interact!=run&&interact!=halt&&interact!=a&&interact!=b&&(!dodge||interact!=dodge);
+        }
         return ok;
     }
 
     static const char* label(int k,char (&buf)[16]){
-        if(k==4)return "Middle";
-        if(k==5)return "Mouse 4";
-        if(k==6)return "Mouse 5";
-        if(k==0x20)return "Space";
-        if(k==0x10)return "Shift";
-        if(k==0xC0)return "` (Tilde)";
-        if(k==0x14)return "CapsLock";
+        if(k==0){copyText(buf,16,"Left Click");return buf;}
+        if(k==4){copyText(buf,16,"Middle");return buf;}
+        if(k==5){copyText(buf,16,"Mouse 4");return buf;}
+        if(k==6){copyText(buf,16,"Mouse 5");return buf;}
+        if(k==0x20){copyText(buf,16,"Space");return buf;}
+        if(k==0x10){copyText(buf,16,"Shift");return buf;}
+        if(k==0xC0){copyText(buf,16,"` (Tilde)");return buf;}
+        if(k==0x14){copyText(buf,16,"CapsLock");return buf;}
         int i=0;
         if(k>=0x70&&k<=0x7b){
             buf[i++]='F';int n=k-0x70+1;
@@ -156,6 +163,15 @@ struct WalkerConfig {
     bool dodgeOnHazard=true;        // dodge roll out of damaging ground effects
     bool dodgeOnThreat=true;        // dodge roll when boss/enemy telegraphs attack or crowds player
 
+    // Auto-interact with nearby Chests, Shrines, Effigies, Supplies, Pots, etc.
+    bool interactEnabled=true;      // master switch for nearby world interactables
+    int interactRange=30;           // detection/approach range in grid cells
+    int interactKey=0;              // 0=Left Click (default), or VK code for Interact keybind
+    bool interactShrines=true;      // click unused Shrines
+    bool interactChests=true;       // click unopened Chests, Strongboxes, Caches, Supplies
+    bool interactPots=true;         // click Pots, Urns, Barrels, Baskets, Crates, Bone Piles
+    bool interactSpecial=true;      // click Effigies, Reliquaries, Altars, Azmeri Wisps
+
     bool endgameOnly=false;
     bool holdToMove=true;           // smooth continuous move-key hold in Click-to-Move mode
     bool waitForCast=true;          // respect SDK ActorAction casting flag
@@ -180,6 +196,8 @@ struct WalkerConfig {
         if(!Hotkeys::supported(dodgeKey))dodgeKey=0x20;
         dodgeCooldownMs=high(500,low(5000,dodgeCooldownMs));
         dodgeDamagePct=high(3,low(50,dodgeDamagePct));
+        interactRange=high(10,low(60,interactRange));
+        if(interactKey!=0&&!Hotkeys::supported(interactKey))interactKey=0;
     }
 
     bool save(const char* dir)const{
@@ -209,6 +227,13 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"DodgeDamagePct",dodgeDamagePct);
         ok&=Hotkeys::writeInt(file,L"DodgeOnHazard",dodgeOnHazard?1:0);
         ok&=Hotkeys::writeInt(file,L"DodgeOnThreat",dodgeOnThreat?1:0);
+        ok&=Hotkeys::writeInt(file,L"InteractEnabled",interactEnabled?1:0);
+        ok&=Hotkeys::writeInt(file,L"InteractRange",interactRange);
+        ok&=Hotkeys::writeInt(file,L"InteractKey",interactKey);
+        ok&=Hotkeys::writeInt(file,L"InteractShrines",interactShrines?1:0);
+        ok&=Hotkeys::writeInt(file,L"InteractChests",interactChests?1:0);
+        ok&=Hotkeys::writeInt(file,L"InteractPots",interactPots?1:0);
+        ok&=Hotkeys::writeInt(file,L"InteractSpecial",interactSpecial?1:0);
         ok&=Hotkeys::writeInt(file,L"EndgameOnly",endgameOnly?1:0);
         ok&=Hotkeys::writeInt(file,L"HoldToMove",holdToMove?1:0);
         ok&=Hotkeys::writeInt(file,L"WaitForCast",waitForCast?1:0);
@@ -245,6 +270,13 @@ struct WalkerConfig {
         dodgeDamagePct    =(int)GetPrivateProfileIntW(L"Walker",L"DodgeDamagePct",dodgeDamagePct,file);
         dodgeOnHazard     =GetPrivateProfileIntW(L"Walker",L"DodgeOnHazard",dodgeOnHazard?1:0,file)!=0;
         dodgeOnThreat     =GetPrivateProfileIntW(L"Walker",L"DodgeOnThreat",dodgeOnThreat?1:0,file)!=0;
+        interactEnabled   =GetPrivateProfileIntW(L"Walker",L"InteractEnabled",interactEnabled?1:0,file)!=0;
+        interactRange     =(int)GetPrivateProfileIntW(L"Walker",L"InteractRange",interactRange,file);
+        interactKey       =(int)GetPrivateProfileIntW(L"Walker",L"InteractKey",interactKey,file);
+        interactShrines   =GetPrivateProfileIntW(L"Walker",L"InteractShrines",interactShrines?1:0,file)!=0;
+        interactChests    =GetPrivateProfileIntW(L"Walker",L"InteractChests",interactChests?1:0,file)!=0;
+        interactPots      =GetPrivateProfileIntW(L"Walker",L"InteractPots",interactPots?1:0,file)!=0;
+        interactSpecial   =GetPrivateProfileIntW(L"Walker",L"InteractSpecial",interactSpecial?1:0,file)!=0;
         endgameOnly       =GetPrivateProfileIntW(L"Walker",L"EndgameOnly",endgameOnly?1:0,file)!=0;
         holdToMove        =GetPrivateProfileIntW(L"Walker",L"HoldToMove",holdToMove?1:0,file)!=0;
         waitForCast       =GetPrivateProfileIntW(L"Walker",L"WaitForCast",waitForCast?1:0,file)!=0;
