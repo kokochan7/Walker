@@ -1,0 +1,25 @@
+name: Publish Walker 1.0.3
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-1.0.3.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo 'e0f847d0cfbc4fb204b9f762dff59e949a7cf671422633503b93347e08533be0  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo 'e067bbe3859fd43e7059231411f0ba6bcca0577eb53921165d23428fd8b0e607  Walker.dll' | sha256sum -c -
+          gh release create v1.0.3 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 1.0.3' --notes 'Walker 1.0.3 removes the overlay status text implicated in the crash and skips the marker if the foreground buffer has no space. Close PoeFixer and extract Walker.zip beside Fixer.exe, replacing Plugins/Walker/Walker.dll. Confirm WALKER 1.0.3. Click Hold to run (F8) or Emergency stop (F10) in settings and press a key. Select Save hotkeys to remember both. Input starts off. Offline checks passed. Live gameplay has not been tested.'

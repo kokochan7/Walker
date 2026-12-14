@@ -1,5 +1,6 @@
 PASS shared Universal CRT heap imports and no legacy msvcrt dependency
 PASS config path supplied
+PASS require isolated hotkey test folder
 PASS read all 86 enabled boss definitions
 PASS wildcard target
 PASS area-specific rule
@@ -29,4 +30,28 @@ PASS primary spell dropdown located
 PASS open Primary spell and change Q to R
 PASS reopen Primary spell and restore Q
 PASS 100 additional dropdown selections across two ImGui contexts
+PASS startup keys are F8 and F10
+PASS enable checkbox stays active while menu is open
+PASS open run binding editor
+PASS remap run to F6 and automatically disarm
+PASS duplicate run and stop keys rejected
+PASS remap stop to F9
+PASS spell key conflict rejected
+PASS cancel without changing keys
+PASS save only to isolated test directory
+PASS restore defaults
+PASS saved bindings reloaded with input off
+PASS toggle session input in settings
+PASS toggle session input in settings
+PASS toggle session input in settings
+PASS toggle session input in settings
+PASS toggle session input in settings
+PASS toggle session input in settings
+PASS toggle session input in settings
+PASS toggle session input in settings
+PASS toggle session input in settings
+PASS toggle session input in settings
+PASS inactive foreground layer left alone
+PASS no growth of full foreground buffers
+PASS bounded marker uses only existing capacity
 PASS native shutdown

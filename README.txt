@@ -1,14 +1,13 @@
-Walker 1.0.2     |     Native x64 DLL for PoeFixer SDK v6 and ImGui 19300
+Walker 1.0.3     |     Native x64 DLL for PoeFixer SDK v6 and ImGui 19300
 
-Upgrading from 1.0.1 after a crash
-Close PoeFixer before replacing the DLL. If it crashes on startup, move the
-old Plugins\Walker folder outside Plugins and extract the new Walker.zip
-beside Fixer.exe. Confirm the settings header says WALKER 1.0.2 before
-changing the primary spell. Keep input off during that check.
+Upgrading after a crash
+Close PoeFixer, then extract Walker.zip beside Fixer.exe and replace
+Plugins\Walker\Walker.dll. Confirm WALKER 1.0.3 in settings.
 
-This Windows x64 C++ build uses the same Universal CRT heap API as PoeFixer.
-Version 1.0.1 used the legacy CRT when resizing shared ImGui buffers. The
-new build rejects that dependency and includes x64 unwind information.
+The 1.0.2 crash report showed a heap failure while drawing overlay text.
+Walker now displays status in settings and skips the marker if it would
+need to grow the foreground draw buffers. Input pauses while settings
+are visible. Check the controls with input disabled first.
 
 Installation
 In PoeFixer, open Plugins, then Add from GitHub. Enter the repository URL
@@ -26,22 +25,32 @@ Manual installation
 2. Restart PoeFixer and enable Walker in Plugins. Open its settings.
    The rules count should be 86 with the supplied installation's original
    endgame.json. Use Reload AltRadar rules after changing those rules.
-3. Start in preview. On a supported map the small overlay shows the decision.
-   The ring is orange for a spell target or mint for the next movement point.
-   Verify the positions and bindings before enabling any input. Do not run
-   another aiming tool at the same time.
+3. Leave input off and check Last status in settings. When the menu is closed,
+   an orange crosshair indicates a spell target and mint indicates movement.
+   The marker appears only when the host foreground layer has space, so its
+   absence does not mean input is off. Verify bindings and positions first.
+   Do not run another aiming tool at the same time.
 
 Controls
 The default primary spell is Q. The optional second spell alternates with it.
 Bind T to Move only in the game or choose your existing movement key inside
 Walker. All three bindings must be distinct. Defaults are a 65-cell
 combat radius, 450 ms cast interval and 220 ms movement interval.
-To enable input in an authorized environment, check Enable input, close the
-PoeFixer menu, release F8 and then hold F8. Release to stop new commands.
-F10 disarms. A prior command may still finish. The plugin also disarms on
-focus loss, zone changes, blocked input or stalled movement. Preferences are
-session-only. Release F8 before chat, menus, panels, portals and transitions.
-This plugin does not identify every game panel. Do not leave it unattended.
+Click Hold to run (default F8) or Emergency stop (default F10), then press
+a new key. Use F1-F12, A-Z, a number, a keypad digit or mouse button 3-5.
+Esc cancels. Use different keys for all actions. Avoid other game and
+PoeFixer shortcuts. Changing a binding disarms input.
+Save hotkeys remembers the two controls in Plugins\Walker\WalkerHotkeys.ini.
+Reset hotkeys restores F8 and F10. Click Save hotkeys to keep the reset.
+Other settings are session-only. Input always starts off.
+
+In an authorized environment, check Enable input for this session and
+close the menu. Leave the run key up briefly, then hold it to run. Release
+to stop sending new commands. Emergency stop disarms until you re-enable
+input. A prior command can still finish. Walker also disarms on focus loss,
+area changes, blocked input or stalled movement. Release the run key before
+chat, menus, panels, portals and transitions. Walker cannot identify every
+game panel. Do not leave it unattended.
 
 How it works
 Walker reads the existing AltRadar config\targets\endgame.json through
@@ -69,8 +78,10 @@ and cannot guarantee cooldown, mana or skill availability.
 Verification and source
 The DLL was loaded and exercised offline using a simulated SDK host, including
 switching between menu and overlay contexts, growing host buffers and
-changing Q to R and back, then 100 additional selections. Checks.txt records
-the results. No live gameplay or Windows input was tested.
+changing Q to R and back, then 100 additional selections. Tests also covered
+the session checkbox, changing and saving both keys, rejecting conflicts,
+reloading with input off and skipping full overlay buffers. See Checks.txt.
+No live gameplay or Windows input was tested.
 Source uses PluginAbi.h, the SDK v6 virtual lifecycle order and the supplied
 ImGui sources. Rebuild with PowerShell 7, Windows x64 Clang and LLD (tested
 with LLVM 22). Supply paths to the extracted ExamplePlugin-master folder

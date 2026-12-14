@@ -1,6 +1,8 @@
 #include "Win.h"
 #include "Logic.h"
 #include "imgui_internal.h"
+#include "Marker.h"
+#include "Hotkeys.h"
 extern "C" __declspec(dllimport) HANDLE GetStdHandle(DWORD);
 extern "C" __declspec(dllimport) int WriteFile(HANDLE,const void*,DWORD,DWORD*,void*);
 extern "C" __declspec(dllimport) const char* GetCommandLineA();
@@ -79,7 +81,8 @@ struct SettingsTest {
     HostPlugin* plugin;
     ImGuiContext* ctx;
     ImGuiContext* overlay;
-    ImGuiID comboId=0;
+    ImGuiID comboId=0,controlId=0;
+    const char* control="Primary spell";
     float comboY=0,font=0;
     int frameIndex=0;
     bool grewInPlugin=false;
@@ -98,6 +101,7 @@ struct SettingsTest {
         // Host creates and later destroys the draw list that the DLL expands.
         dl->AddRectFilled({24,23},{30,30},IM_COL32_WHITE);
         int capacity=dl->VtxBuffer.Capacity;
+        controlId=ImGui::GetID(control);
         font=ImGui::GetFontSize();comboId=ImGui::GetID("Primary spell");
         if(record)ImGui::LogToBuffer();
         plugin->DrawSettings();
@@ -118,7 +122,7 @@ struct SettingsTest {
         frame();frame();frame(-100,-100,-1,true);
         check(ImGui::GetDrawData()->TotalVtxCount>100,"plugin settings rendered in ImGui host");
         check(grewInPlugin,"DLL grew a draw buffer allocated by the host");
-        check(strstr(transcript,"WALKER 1.0.2")!=nullptr,"display the installed version in settings");
+        check(strstr(transcript,"WALKER 1.0.3")!=nullptr,"display the installed version in settings");
         check(strstr(transcript,"{ Q } Primary spell")!=nullptr,"primary spell starts on Q");
         for(int y=45;y<300;y+=6){
             frame(80,float(y));
@@ -126,6 +130,21 @@ struct SettingsTest {
         }
         check(comboY!=0,"primary spell dropdown located");
     }
+    void clickControl(const char* name,float x){
+        control=name;
+        for(int y=50;y<600;y+=5){
+            frame(x,(float)y);
+            if(ctx->HoveredId!=controlId)continue;
+            frame(x,(float)y,1);frame(x,(float)y,0);
+            frame(-100,-100,-1,true);return;
+        }
+        check(false,name);
+    }
+    void key(ImGuiKey k){
+        auto& io=ImGui::GetIO();io.AddKeyEvent(k,true);frame();
+        io.AddKeyEvent(k,false);frame(-100,-100,-1,true);
+    }
+    bool shows(const char* s){return strstr(transcript,s)!=nullptr;}
     bool change(int row,char selected){
         frame(80,comboY);frame(80,comboY,1);frame(80,comboY,0);
         frame();frame();
@@ -152,6 +171,10 @@ extern "C" void StartChecks(){
     Initialize();setup();
     const char* token=strstr(GetCommandLineA(),"--folder=");
     check(token!=nullptr,"config path supplied");const char* path=token+9;
+    char cleanPath[1300];copyText(cleanPath,sizeof(cleanPath),path);
+    size_t len=strlen(cleanPath);if(len&&cleanPath[len-1]=='"')cleanPath[len-1]=0;
+    path=cleanPath;
+    check(strstr(path,"WalkerTest-")!=nullptr,"require isolated hotkey test folder");
     check(b.targets.load(path)&&b.targets.count==86,"read all 86 enabled boss definitions");
     char wild[]="Metadata/Terrain/Woods/GrimTangle/feature/BossArena_501.tdtx";
     check(b.targets.matches(wild,area),"wildcard target");
@@ -181,7 +204,7 @@ extern "C" void StartChecks(){
     check(b.route->state==-1,"blocked destination");
     b.reset();free(b.route);
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"1.0.2"),"DLL metadata");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"1.0.3"),"DLL metadata");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);
@@ -195,9 +218,53 @@ extern "C" void StartChecks(){
         if(!ui.change(i%2?16:17,i%2?'Q':'R'))check(false,"dropdown cycle");
     }
     check(true,"100 additional dropdown selections across two ImGui contexts");
+    check(ui.shows("Hold F8 to run. F10 disarms."),"startup keys are F8 and F10");
+    ui.clickControl("Enable input for this session",40);
+    check(ui.shows("[x] Enable input for this session"),"enable checkbox stays active while menu is open");
+    ui.clickControl("Hold to run",50);
+    check(ui.shows("Press key..."),"open run binding editor");
+    ui.key(ImGuiKey_F6);
+    check(ui.shows("Hold F6 to run. F10 disarms.")&&ui.shows("[ ] Enable input"),"remap run to F6 and automatically disarm");
+    ui.clickControl("Emergency stop",200);
+    ui.key(ImGuiKey_F6);
+    check(ui.shows("Key already used")&&ui.shows("F10 disarms."),"duplicate run and stop keys rejected");
+    ui.clickControl("Emergency stop",200);
+    ui.key(ImGuiKey_F9);
+    check(ui.shows("Hold F6 to run. F9 disarms."),"remap stop to F9");
+    ui.clickControl("Hold to run",50);
+    ui.key(ImGuiKey_Q);
+    check(ui.shows("Key already used"),"spell key conflict rejected");
+    ui.clickControl("Hold to run",50);ui.key(ImGuiKey_Escape);
+    check(ui.shows("Binding cancelled."),"cancel without changing keys");
+    ui.clickControl("Save hotkeys",195);
+    check(ui.shows("Saved run and stop keys."),"save only to isolated test directory");
+    ui.clickControl("Reset hotkeys",50);
+    check(ui.shows("Hold F8 to run. F10 disarms."),"restore defaults");
+    plugin->OnDisable();plugin->OnEnable(false);
+    ui.frame(-100,-100,-1,true);
+    check(ui.shows("Hold F6 to run. F9 disarms.")&&ui.shows("[ ] Enable input"),"saved bindings reloaded with input off");
+    for(int i=0;i<10;++i){
+        ui.clickControl("Enable input for this session",40);
+        check(ui.shows(i%2?"[ ] Enable input":"[x] Enable input"),"toggle session input in settings");
+    }
+    // Force the overlay edge cases involved in the 1.0.2 crash.
+    ImGui::SetCurrentContext(overlay);
+    ImGui::NewFrame();
+    check(!marker(overlay,120,120,IM_COL32_WHITE),"inactive foreground layer left alone");
+    auto* dl=ImGui::GetForegroundDrawList();
+    dl->VtxBuffer.reserve(4);dl->IdxBuffer.reserve(6);
+    dl->AddRectFilled({10,10},{20,20},IM_COL32_WHITE);
+    auto* v=dl->VtxBuffer.Data;auto* ind=dl->IdxBuffer.Data;
+    check(!marker(overlay,120,120,IM_COL32_WHITE)&&v==dl->VtxBuffer.Data&&ind==dl->IdxBuffer.Data,"no growth of full foreground buffers");
+    dl->VtxBuffer.reserve(20);dl->IdxBuffer.reserve(30);
+    v=dl->VtxBuffer.Data;ind=dl->IdxBuffer.Data;
+    check(marker(overlay,120,120,IM_COL32_WHITE)&&v==dl->VtxBuffer.Data&&ind==dl->IdxBuffer.Data&&dl->VtxBuffer.Size==20&&dl->IdxBuffer.Size==30,"bounded marker uses only existing capacity");
+    ImGui::Render();
+    ImGui::SetCurrentContext(ctx);
     plugin->SaveSettings();plugin->OnDisable();DestroyPlugin(plugin);
     ImGui::DestroyContext(overlay);ImGui::DestroyContext(ctx);
     check(true,"native shutdown");ExitProcess(0);
 }
+
 
 
