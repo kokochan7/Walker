@@ -65,6 +65,74 @@ static void drawMapRoute(const Logic& b){
     }
 }
 
+static void formatRangeLabel(char (&out)[32],const char* prefix,int cells){
+    int i=0;
+    while(prefix&&prefix[i]&&i<20){out[i]=prefix[i];++i;}
+    if(i<28)out[i++]=' ';
+    char digits[12]={};
+    int d=0,v=cells<0?0:cells;
+    do{digits[d++]=char('0'+v%10);v/=10;}while(v&&d<10);
+    while(d>0&&i<30)out[i++]=digits[--d];
+    if(i<31)out[i++]='c';
+    out[i]=0;
+}
+
+// Draw toggleable world-space isometric ground rings showing exact cell radii around the player
+// for Combat range, Kiting spacing, and Auto-Interact range.
+static void drawRangeRings(const Logic& b){
+    if(!b.h||!b.h->render.world_to_screen||!b.snap.player.is_valid)return;
+    ImGuiContext* g=ImGui::GetCurrentContext();
+    if(!g||!g->WithinFrameScope)return;
+    ImDrawList* dl=ImGui::GetBackgroundDrawList();
+    if(!dl)return;
+
+    const float scale=(b.cachedScale>=1.f&&b.cachedScale<50.f)?b.cachedScale:10.87f;
+    const float px=b.snap.player.world_x;
+    const float py=b.snap.player.world_y;
+    const float pz=b.snap.player.world_z;
+
+    auto drawRing=[&](int cells,ImU32 lineCol,ImU32 textCol,const char* name,float labelAngle){
+        if(cells<=0)return;
+        const float rWorld=(float)cells*scale;
+        constexpr int kSegs=40;
+        constexpr float kTwoPi=6.2831853f;
+        bool hasPrev=false,hasFirst=false;
+        float firstX=0,firstY=0,prevX=0,prevY=0;
+
+        for(int i=0;i<kSegs;++i){
+            float a=(float)i*(kTwoPi/(float)kSegs);
+            float sx=0,sy=0;
+            if(b.h->render.world_to_screen(px+cosf(a)*rWorld,py+sinf(a)*rWorld,pz,&sx,&sy)){
+                if(hasPrev)dl->AddLine({prevX,prevY},{sx,sy},lineCol,1.6f);
+                if(!hasFirst){firstX=sx;firstY=sy;hasFirst=true;}
+                prevX=sx;prevY=sy;hasPrev=true;
+            }else{
+                hasPrev=false;
+            }
+        }
+        if(hasPrev&&hasFirst){
+            dl->AddLine({prevX,prevY},{firstX,firstY},lineCol,1.6f);
+        }
+
+        float lx=0,ly=0;
+        if(b.h->render.world_to_screen(px+cosf(labelAngle)*rWorld,py+sinf(labelAngle)*rWorld,pz,&lx,&ly)){
+            char lbl[32]={};
+            formatRangeLabel(lbl,name,cells);
+            dl->AddText({lx+5.f,ly-7.f},IM_COL32(0,0,0,220),lbl);
+            dl->AddText({lx+4.f,ly-8.f},textCol,lbl);
+        }
+    };
+
+    // Draw outer -> inner with non-overlapping label angles.
+    drawRing(b.radius,IM_COL32(255,165,90,135),IM_COL32(255,185,120,235),"Combat",-0.78f);
+    if(b.kiteEnabled){
+        drawRing(b.kiteRange,IM_COL32(95,215,255,165),IM_COL32(130,230,255,245),"Kite",-2.35f);
+    }
+    if(b.interactEnabled){
+        drawRing(b.interactRange,IM_COL32(255,220,95,160),IM_COL32(255,230,125,245),"Interact",0.78f);
+    }
+}
+
 // Draw detected Ground Effect hazard rings, kiting vector, and target crosshair.
 static void drawWorldMarker(ImGuiContext* g,const Logic& b){
     if(!g||!g->WithinFrameScope)return;
@@ -87,15 +155,18 @@ static void drawWorldMarker(ImGuiContext* g,const Logic& b){
         }
     }
 
-    // 2. Kiting / hazard evasion direction line during combat.
-    if(dl&&b.hasPlayerScreen&&b.hasKiteAim&&(b.needKite||b.inHazard)){
+    // 2. Kiting / strafing / hazard evasion direction line during combat.
+    if(dl&&b.hasPlayerScreen&&b.hasKiteAim&&(b.needKite||b.inHazard||b.combatStrafe)){
         ImU32 kCol=b.inHazard?IM_COL32(255,110,90,190):IM_COL32(110,215,255,155);
         dl->AddLine({b.playerScreenX,b.playerScreenY},{b.kiteAimX,b.kiteAimY},kCol,1.8f);
         dl->AddCircleFilled({b.kiteAimX,b.kiteAimY},4.f,kCol,12);
     }
 
     if(!b.intent)return;
-    ImU32 col=b.intent==1?IM_COL32(255,152,89,255):
+    ImU32 combatCol=(b.aimTier==0)?IM_COL32(255,130,55,255):
+                    (b.aimTier==1)?IM_COL32(255,235,95,255):
+                    (b.aimTier==2)?IM_COL32(130,175,255,255):IM_COL32(240,215,185,255);
+    ImU32 col=b.intent==1?combatCol:
               b.intent==3?IM_COL32(255,215,90,255):
               b.inHazard?IM_COL32(255,100,90,255):IM_COL32(98,231,203,255);
     if(!marker(g,b.aimX,b.aimY,col)&&dl){
@@ -156,7 +227,7 @@ static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool ar
                         ImVec4(0.38f,0.86f,0.95f,1.f);
         const char* stateText=!armed?"DISARMED":
                                recentlyDodged?"DODGE ROLL":
-                               running?(b.intent==1?(b.needKite||b.inHazard?"KITING":"COMBAT"):
+                               running?(b.intent==1?(b.needKite||b.inHazard||b.combatStrafe?"KITING":"COMBAT"):
                                         b.intent==3?"INTERACTING":
                                         b.intent==2?(b.inHazard?"EVADING":"WALKING"):"ACTIVE"):
                                holdReason?"PAUSED":"STANDBY";

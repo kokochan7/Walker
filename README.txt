@@ -1,4 +1,26 @@
-Walker 2.2.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 2.3.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 2.3.0
+- True Simultaneous Move & Cast (Entangle-Optimized):
+  * In WASD mode, Walker now holds your Primary skill key continuously while
+    keeping W/A/S/D held and smoothly tracking the cursor onto the target every
+    ~28 ms — letting Path of Exile 2's native move-while-casting blend movement
+    and rapid Entangle casts with zero pauses or dead frames.
+  * Smooth continuous orbital strafing keeps moving fluidly around packs instead
+    of slamming on the brakes at safe range, with 120 ms direction-change
+    hysteresis, automatic wall/corner orbit reversal, and secondary skill weaving
+    (e.g. Thunderstorm / Thrashing Vines) without dropping W/A/S/D.
+  * Smart Entangle Target Lead tracks target velocity and predicts ~0.22s ahead
+    (clamped to 6 cells) so vines land directly in the path of approaching packs.
+- Strict Rarity-Tier Target Priority:
+  * Always prioritizes Unique / Boss -> Rare -> Magic -> Normal across the entire
+    combat range (closest within the same rarity tier, with 15% sticky hysteresis),
+    with rarity-colored target crosshairs (Orange / Yellow / Blue / White).
+- Toggleable World-Space Cell Range Indicator:
+  * New "Show cell range rings (Combat / Kite / Interact)" toggle in Settings ->
+    Hotkeys & Overlay draws perspective-projected isometric ground rings with
+    radius labels ("Combat 65c", "Kite 32c", "Interact 30c") live in maps and
+    Hideout so you can see exact cell sizes as you adjust sliders.
 
 What's new in 2.2.0
 - Auto-Interact (Chests, Shrines, Effigies, Supplies, Pots, etc.):
@@ -56,7 +78,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.2.0 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.3.0 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

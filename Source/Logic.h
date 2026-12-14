@@ -4,11 +4,13 @@
 struct Hit {
     unsigned id;
     int d;
-    int score; // lower is higher priority
+    int score; // lower is higher priority (tier * 100000 + adjustedDistSq)
+    int tier;  // 0=Unique/Boss, 1=Rare, 2=Magic, 3=Normal
     int rarity;
     int subtype;
     Cell p;
     float x,y;
+    float wx,wy,wz;
     uintptr_t pos,target,actor;
 };
 
@@ -93,9 +95,11 @@ struct Logic {
     bool endgameOnly=false;
     int navMode=NavAuto;
 
-    // Kiting, Ground Effect & Dodge Roll configuration synced from WalkerConfig
+    // Kiting, Entangle, Ground Effect & Dodge Roll configuration synced from WalkerConfig
     bool kiteEnabled=true;
+    bool kiteAlwaysStrafe=true;
     int kiteRange=32;
+    bool entangleLead=true;
     bool avoidGroundEffects=true;
     bool dodgeEnabled=true;
     int dodgeDamagePct=12;
@@ -139,6 +143,7 @@ struct Logic {
     bool incomingThreat=false;
     bool tookDamageBurst=false;
     bool needKite=false;
+    bool combatStrafe=false;
     bool shouldDodge=false;
     const char* dodgeReason=nullptr;
     int closestEnemyDistSq=0x3fffffff;
@@ -152,6 +157,7 @@ struct Logic {
     Cell kiteCell{};
     float kiteAimX=0,kiteAimY=0;
     float prevKiteDx=0,prevKiteDy=0;
+    int orbitSign=1; // +1 or -1 for fluid tangential orbital kiting
 
     // Nearby world interactables (Chests, Shrines, Effigies, Supplies, Pots)
     static constexpr int kMaxInteract=12;
@@ -177,17 +183,23 @@ struct Logic {
     int nearestMonsterDist=0x3fffffff;
     int roomsTotal=0,roomsMatched=0;
 
-    // Combat candidates
+    // Combat candidates & predictive target-lead telemetry
     static constexpr int kMaxHits=16;
     Hit hits[kMaxHits]={};
     int nHit=0,tiles=0,matched=0;
     int radius=65,look=24;
     const char* status="Idle";
     float aimX=0,aimY=0;
+    Cell aimCell{};
     float playerScreenX=0,playerScreenY=0;
     bool hasPlayerScreen=false;
     unsigned aimId=0,stickyId=0;
-    int aimRarity=0;
+    int aimRarity=0,aimTier=3;
+    unsigned prevAimId=0;
+    float prevAimWx=0,prevAimWy=0;
+    float aimVelX=0,aimVelY=0;
+    U64 prevAimAt=0;
+    bool aimLeadApplied=false;
     // 0 idle, 1 combat, 2 navigation / hazard evasion, 3 world interactable
     int intent=0;
     float cachedScale=0;
@@ -222,14 +234,15 @@ struct Logic {
         roomsTotal=roomsMatched=0;roomRevision=0;
         nHit=nHazard=nInteract=matched=tiles=intent=0;
         lastScan=gridRetry=skillScanAt=uiScanAt=0;
-        zone=0;aimId=stickyId=0;aimRarity=0;
+        zone=0;aimId=stickyId=0;aimRarity=0;aimTier=3;
+        prevAimId=0;prevAimWx=prevAimWy=aimVelX=aimVelY=0;prevAimAt=0;aimLeadApplied=false;
         interactId=0;interactKind=InteractNone;interactDistSq=0;
         for(int i=0;i<kMaxInteractRec;++i)interactRecs[i]={};
         cachedScale=0;areaDirty=false;
         playerUsingAbility=playerMoving=deathScreenOpen=hostAutoActive=false;
         playerAnimId=0;gamePathNodes=0;barSkillCount=0;
-        inHazard=incomingThreat=tookDamageBurst=needKite=shouldDodge=false;
-        dodgeReason=nullptr;hasKiteAim=false;prevKiteDx=prevKiteDy=0;
+        inHazard=incomingThreat=tookDamageBurst=needKite=combatStrafe=shouldDodge=false;
+        dodgeReason=nullptr;hasKiteAim=false;prevKiteDx=prevKiteDy=0;orbitSign=1;
         closestEnemyDistSq=0x3fffffff;closeEnemyCount=0;closestEnemyIsBoss=false;
         peakPool=0;peakPoolAt=0;damageBurstPct=0;
     }
@@ -574,10 +587,15 @@ struct Logic {
         if(d>b.radius*b.radius)return 1;
         if(!b.grid.clearSpellLine(b.player,p))return 1;
 
-        int score=d;
-        if(isBoss)score=score*6/10;
-        else if(e->rarity==2)score=score*8/10;
-        if(e->id==b.stickyId)score=score*85/100;
+        // Strict rarity priority when in range: Unique/Boss (0) -> Rare (1) -> Magic (2) -> Normal (3).
+        // Within the same rarity tier, focus the closest enemy (with 15% sticky hysteresis).
+        int tier=3;
+        if(isBoss||e->rarity>=3)tier=0;
+        else if(e->rarity==2)tier=1;
+        else if(e->rarity==1)tier=2;
+
+        int dAdj=(e->id==b.stickyId)?(d*85/100):d;
+        int score=tier*100000+dAdj;
 
         if(b.nHit==kMaxHits&&score>=b.hits[kMaxHits-1].score)return 1;
 
@@ -586,7 +604,8 @@ struct Logic {
 
         int i=low(b.nHit,kMaxHits-1);
         while(i>0&&b.hits[i-1].score>score){b.hits[i]=b.hits[i-1];--i;}
-        b.hits[i]={e->id,d,score,e->rarity,e->entity_subtype,p,sx,sy,c->positioned,c->targetable,c->actor};
+        b.hits[i]={e->id,d,score,tier,e->rarity,e->entity_subtype,p,sx,sy,
+                   e->world_x,e->world_y,e->world_z,c->positioned,c->targetable,c->actor};
         if(b.nHit<kMaxHits)++b.nHit;
         return 1;
     }
@@ -596,14 +615,16 @@ struct Logic {
                y>snap.screen_height*.08f&&y<snap.screen_height*.82f;
     }
 
-    bool chooseEnemy(){
+    bool chooseEnemy(U64 now){
         closestEnemyDistSq=0x3fffffff;
         closeEnemyCount=0;
         closestEnemyIsBoss=false;
         incomingThreat=false;
+        aimLeadApplied=false;
 
         bool picked=false;
         int checkedActors=0;
+        Hit chosen{};
 
         for(int i=0;i<nHit;i++){
             const Hit& t=hits[i];
@@ -612,12 +633,14 @@ struct Logic {
             if(!h->components.read_targetable(t.target,&a)||!a.valid||!a.is_targetable||a.hidden_from_player)continue;
 
             if(!picked){
-                aimX=t.x;aimY=t.y;aimId=t.id;stickyId=t.id;aimRarity=t.rarity;
+                aimX=t.x;aimY=t.y;aimCell=t.p;aimId=t.id;stickyId=t.id;
+                aimRarity=t.rarity;aimTier=t.tier;
+                chosen=t;
                 picked=true;
             }
             if(t.d<closestEnemyDistSq){
                 closestEnemyDistSq=t.d;
-                closestEnemyIsBoss=(t.rarity>=2||t.subtype==PSDK_ENTITY_SUBTYPE_PINNACLE_BOSS);
+                closestEnemyIsBoss=(t.tier<=1);
             }
             if(t.d<=16*16)++closeEnemyCount;
 
@@ -628,13 +651,49 @@ struct Logic {
                 if(h->read_actor_action(t.actor,&aa)&&aa.valid&&(aa.flags&0x800)){
                     Cell dest{aa.dest_x,aa.dest_y};
                     bool aimedAtPlayer=(aa.dest_x>0||aa.dest_y>0)&&dist(dest,player)<=14*14;
-                    bool closeBossCast=(t.rarity>=2&&t.d<=20*20);
+                    bool closeBossCast=(t.tier<=1&&t.d<=20*20);
                     if(aimedAtPlayer||closeBossCast)incomingThreat=true;
                 }
             }
         }
-        if(!picked){stickyId=0;aimRarity=0;}
-        return picked;
+        if(!picked){
+            stickyId=0;aimRarity=0;aimTier=3;
+            prevAimId=0;aimVelX=aimVelY=0;prevAimAt=0;
+            return false;
+        }
+
+        // Smart target velocity lead for Entangle / ground AoE spells:
+        // tracks EMA world velocity and leads ~0.22s ahead (clamped to 6 grid cells) when moving.
+        if(entangleLead){
+            if(prevAimId==chosen.id&&prevAimAt>0&&now>prevAimAt){
+                float dt=(float)(now-prevAimAt)*0.001f;
+                if(dt>=0.015f&&dt<=0.35f){
+                    float vx=(chosen.wx-prevAimWx)/dt;
+                    float vy=(chosen.wy-prevAimWy)/dt;
+                    aimVelX=aimVelX*0.50f+vx*0.50f;
+                    aimVelY=aimVelY*0.50f+vy*0.50f;
+                    float scale=(cachedScale>=1.f&&cachedScale<50.f)?cachedScale:10.87f;
+                    float ldx=aimVelX*0.22f,ldy=aimVelY*0.22f;
+                    float len=sqrtf(ldx*ldx+ldy*ldy);
+                    float maxLead=6.0f*scale;
+                    if(len>maxLead){ldx*=maxLead/len;ldy*=maxLead/len;len=maxLead;}
+                    if(len>=0.8f*scale){
+                        float lx=0,ly=0;
+                        if(h->render.world_to_screen(chosen.wx+ldx,chosen.wy+ldy,chosen.wz,&lx,&ly)&&safePoint(lx,ly)){
+                            aimX=lx;aimY=ly;aimLeadApplied=true;
+                        }
+                    }
+                }
+            }else if(prevAimId!=chosen.id){
+                aimVelX=aimVelY=0;
+            }
+            prevAimId=chosen.id;
+            prevAimWx=chosen.wx;prevAimWy=chosen.wy;
+            prevAimAt=now;
+        }else{
+            prevAimId=0;aimVelX=aimVelY=0;prevAimAt=0;
+        }
+        return true;
     }
 
     bool chooseInteract(U64 now){
@@ -787,12 +846,13 @@ struct Logic {
         return projectCell(p,aimX,aimY);
     }
 
-    // Evaluate ground hazards, enemy spacing, and Dodge Roll triggers, then pick the
-    // safest walkable escape/kiting cell around the player (never backs into walls or hazards).
-    void evaluateKiteAndDodge(){
+    // Evaluate ground hazards, enemy spacing, orbital kiting, and Dodge Roll triggers, then pick
+    // the smoothest walkable escape/strafe cell around the player (never stops abruptly or corners).
+    void evaluateKiteAndDodge(bool hasEnemy){
         inHazard=false;
         hasKiteAim=false;
         needKite=false;
+        combatStrafe=false;
         shouldDodge=false;
         dodgeReason=nullptr;
 
@@ -806,7 +866,8 @@ struct Logic {
             }
         }
 
-        needKite=kiteEnabled&&(closestEnemyDistSq<kiteRange*kiteRange);
+        needKite=kiteEnabled&&hasEnemy&&(closestEnemyDistSq<kiteRange*kiteRange);
+        combatStrafe=kiteEnabled&&kiteAlwaysStrafe&&hasEnemy&&!needKite;
 
         if(dodgeEnabled){
             if(tookDamageBurst){
@@ -820,9 +881,23 @@ struct Logic {
             }
         }
 
-        if(!inHazard&&!needKite&&!shouldDodge){
+        if(!inHazard&&!needKite&&!combatStrafe&&!shouldDodge){
             prevKiteDx=prevKiteDy=0;
             return;
+        }
+
+        // Compute unit tangent vector perpendicular to primary target for fluid orbital strafing.
+        float tangX=0.f,tangY=0.f;
+        bool hasTang=false;
+        if(hasEnemy){
+            float tdx=(float)(aimCell.x-player.x);
+            float tdy=(float)(aimCell.y-player.y);
+            float tlen=sqrtf(tdx*tdx+tdy*tdy);
+            if(tlen>1.f){
+                tangX=(-tdy/tlen)*(float)orbitSign;
+                tangY=( tdx/tlen)*(float)orbitSign;
+                hasTang=true;
+            }
         }
 
         static const int kDirs[8][2]={
@@ -836,15 +911,17 @@ struct Logic {
         float bestScore=-1e9f;
         Cell bestCell=player;
         float bestNx=0,bestNy=0;
+        float bestTangDot=0.f;
         bool found=false;
+        float idealR=clampf((float)kiteRange+4.f,18.f,(float)radius*0.80f);
 
         for(int dIdx=0;dIdx<8;++dIdx){
-            // Try 14 cells first, fall back to 9 cells in narrow corridors.
+            // Try 14, then 9, then 5 cells so narrow hallways/walls never force a hard stop.
             Cell q{};
             bool ok=false;
-            const int steps[2]={14,9};
+            const int steps[3]={14,9,5};
             for(int s:steps){
-                int step=(kDirs[dIdx][0]&&kDirs[dIdx][1])?(s*7/10):s;
+                int step=(kDirs[dIdx][0]&&kDirs[dIdx][1])?high(3,s*7/10):s;
                 Cell cand{player.x+kDirs[dIdx][0]*step,player.y+kDirs[dIdx][1]*step};
                 if(grid.inside(cand)&&grid.clearLine(player,cand)){q=cand;ok=true;break;}
             }
@@ -867,30 +944,46 @@ struct Logic {
                 }
             }
 
-            // Enemy spacing (create distance from close enemies while orbiting within cast radius).
+            // Enemy spacing (retreat smoothly when close; keep inside cast radius while strafing).
             int eCount=low(nHit,6);
             for(int i=0;i<eCount;++i){
                 float dCur=sqrtf((float)dist(player,hits[i].p));
                 float dCand=sqrtf((float)dist(q,hits[i].p));
-                float w=(hits[i].rarity>=2||hits[i].subtype==PSDK_ENTITY_SUBTYPE_PINNACLE_BOSS)?1.6f:1.0f;
+                float w=(hits[i].tier<=1)?1.6f:1.0f;
                 if(dCur<(float)kiteRange){
-                    score+=(dCand-dCur)*3.8f*w;
+                    score+=(dCand-dCur)*4.2f*w;
+                }else if(combatStrafe&&i==0){
+                    // Gently hold optimal casting band around idealR while orbiting!
+                    score-=(fabsf(dCand-idealR)-fabsf(dCur-idealR))*1.8f;
                 }
-                if(!inHazard&&dCand>(float)radius*0.92f){
-                    score-=(dCand-(float)radius*0.92f)*1.4f;
+                if(!inHazard&&dCand>(float)radius*0.88f){
+                    score-=(dCand-(float)radius*0.88f)*2.0f;
                 }
             }
 
-            // Momentum continuity keeps orbital kiting smooth instead of jittering.
+            // Tangential orbital glide: strong when strafing, gentle arc when retreating.
+            float tDot=0.f;
+            if(hasTang&&!inHazard){
+                tDot=kNorm[dIdx][0]*tangX+kNorm[dIdx][1]*tangY;
+                score+=tDot*(combatStrafe?18.f:5.f);
+            }
+
+            // Strong momentum continuity keeps WASD arcs silky smooth without turnaround jitter.
             if(prevKiteDx!=0.f||prevKiteDy!=0.f){
-                score+=(kNorm[dIdx][0]*prevKiteDx+kNorm[dIdx][1]*prevKiteDy)*6.f;
+                score+=(kNorm[dIdx][0]*prevKiteDx+kNorm[dIdx][1]*prevKiteDy)*(inHazard?6.f:14.f);
             }
 
             if(score>bestScore){
                 bestScore=score;bestCell=q;
                 bestNx=kNorm[dIdx][0];bestNy=kNorm[dIdx][1];
+                bestTangDot=tDot;
                 found=true;
             }
+        }
+
+        // If our chosen orbit direction ran into a wall/hazard, flip orbit sign for smooth reversal!
+        if(combatStrafe&&hasTang&&(!found||bestTangDot<-0.25f)){
+            orbitSign=-orbitSign;
         }
 
         if(found&&projectCell(bestCell,kiteAimX,kiteAimY)){
@@ -1126,14 +1219,17 @@ struct Logic {
         nearestMonsterDist=0x3fffffff;
         h->entities.enumerate(visitEntity,this);
 
-        bool hasEnemy=chooseEnemy();
-        evaluateKiteAndDodge();
+        bool hasEnemy=chooseEnemy(now);
+        evaluateKiteAndDodge(hasEnemy);
 
         if(hasEnemy){
             intent=1;
+            const char* tierName=(aimTier==0)?"Unique":(aimTier==1)?"Rare":(aimTier==2)?"Magic":"Normal";
             if(inHazard)status="Kiting out of ground effect";
-            else if(needKite)status=aimRarity>=3?"Kiting boss":"Kiting & casting";
-            else status=aimRarity>=3?"Engaging boss":"Engaging target";
+            else if(needKite)status=(aimTier==0)?"Kiting Unique / Boss":(aimTier==1)?"Kiting Rare":"Kiting & casting";
+            else if(combatStrafe)status=(aimTier==0)?"Strafing Unique / Boss":(aimTier==1)?"Strafing Rare":"Strafing & casting";
+            else status=(aimTier==0)?"Focusing Unique / Boss":(aimTier==1)?"Focusing Rare":(aimTier==2)?"Focusing Magic":"Engaging target";
+            (void)tierName;
             return;
         }
 

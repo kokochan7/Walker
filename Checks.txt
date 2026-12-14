@@ -1,7 +1,7 @@
 PASS shared Universal CRT heap imports (api-ms-win-crt-heap-l1-1-0.dll) and no legacy msvcrt dependency
 PASS Windows x64 COFF DLL exports (CreatePlugin, DestroyPlugin, PluginSDK_AttachHost, PluginSDK_BindImGui, PluginSDK_GetInfo)
 PASS Windows x64 Checks.cpp compilation clean
-PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.2.0
+PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.3.0
 PASS Grid builds 2x2 coarse & visited grids
 PASS Long path uses 2x2 coarse A*
 PASS 2x2 coarse A* detours wall rapidly
@@ -59,7 +59,7 @@ PASS Combat detects close enemy within kiteRange and computes safe kite aim
 PASS Kite cell moves AWAY (left) from enemy on the right
 PASS WASD kiting holds 'A' (left) to create distance WHILE casting!
 PASS Simultaneous cast + WASD kiting fires 'Q' WITHOUT dropping held kiting WASD keys
-PASS Stops kiting cleanly when already at safe range (> kiteRange)
+PASS Stops kiting cleanly when already at safe range (> kiteRange) with always-strafe off
 PASS Click-to-Move stutter-steps away to kite cell between spell casts
 PASS Ignores friendly ConsecratedGround effect
 PASS Detects hostile IgnitedGround via SDK read_ground_effect and evades outward
@@ -109,3 +109,23 @@ PASS Walker.ini persists all 2.2.0 Auto-Interact settings cleanly
 PASS DrawSettings + DrawUI render cleanly with Mouse 4 binding & Auto-Interact card
 
 SUMMARY: 30 passed, 0 failed
+
+PASS 2.3.0 defaults: continuousCast=ON, kiteAlwaysStrafe=ON, entangleLead=ON, showRanges=ON
+PASS Toggle-to-run enabled cleanly
+PASS Strict priority: Unique (dist 50) focused over Rare (40), Magic (25), and Normal (12)
+PASS Strict priority: Rare (dist 40) focused over Magic (25) and Normal (12)
+PASS Strict priority: Magic (dist 25) focused over Normal (12)
+PASS Strict priority: Normal (dist 12) focused once higher rarities are gone
+PASS Within same rarity tier (Rare), focuses closer enemy
+PASS Simultaneous Move+Cast: holds WASD strafe AND holds Primary ('Q') concurrently at mid-range!
+PASS Continuous move+cast keeps 'Q' and WASD held across ticks while sweeping cursor
+PASS Secondary skill ('E') weaves cleanly WITHOUT dropping held WASD keys
+PASS Immediately resumes continuous Primary ('Q') hold after secondary weave with WASD still held
+PASS Smart Entangle Lead aims ahead of approaching enemy along its velocity vector
+PASS Leaving combat immediately sends KEY_UP for continuously held cast key (zero stuck keys)
+PASS World-space cell range rings render live (even in Hideout) when showRanges=true
+PASS Disabling showRanges completely hides cell range rings
+PASS Walker.ini persists continuousCast, kiteAlwaysStrafe, entangleLead, and showRanges
+PASS DrawSettings renders cleanly with all 2.3.0 controls
+
+SUMMARY: 17 passed, 0 failed

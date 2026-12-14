@@ -150,9 +150,12 @@ struct WalkerConfig {
     int look=24;
     int navMode=0;            // NavAuto
 
-    // Kiting & Ground Effect avoidance
+    // Kiting, Entangle & Ground Effect avoidance
     bool kiteEnabled=true;          // move away / orbit enemies while casting
+    bool kiteAlwaysStrafe=true;     // smoothly orbit/strafe in combat instead of stopping at safe range
     int kiteRange=32;               // desired safe spacing from enemies in grid cells
+    bool continuousCast=true;       // hold Primary skill key while moving with WASD (simultaneous move+cast)
+    bool entangleLead=true;         // predict moving enemies slightly for Entangle / ground AoE placement
     bool avoidGroundEffects=true;   // evade SDK GroundEffect & DeliriumBomb hazards
 
     // Dodge Roll avoidance
@@ -174,8 +177,9 @@ struct WalkerConfig {
 
     bool endgameOnly=false;
     bool holdToMove=true;           // smooth continuous move-key hold in Click-to-Move mode
-    bool waitForCast=true;          // respect SDK ActorAction casting flag
+    bool waitForCast=true;          // respect SDK ActorAction casting flag (tap-cast mode)
     bool preview=true;
+    bool showRanges=true;           // toggleable world-space Combat / Kite / Interact cell radius rings
     bool mapRoute=true;
     bool showHud=true;
 
@@ -219,7 +223,10 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"Look",look);
         ok&=Hotkeys::writeInt(file,L"NavMode",navMode);
         ok&=Hotkeys::writeInt(file,L"KiteEnabled",kiteEnabled?1:0);
+        ok&=Hotkeys::writeInt(file,L"KiteAlwaysStrafe",kiteAlwaysStrafe?1:0);
         ok&=Hotkeys::writeInt(file,L"KiteRange",kiteRange);
+        ok&=Hotkeys::writeInt(file,L"ContinuousCast",continuousCast?1:0);
+        ok&=Hotkeys::writeInt(file,L"EntangleLead",entangleLead?1:0);
         ok&=Hotkeys::writeInt(file,L"AvoidGroundEffects",avoidGroundEffects?1:0);
         ok&=Hotkeys::writeInt(file,L"DodgeEnabled",dodgeEnabled?1:0);
         ok&=Hotkeys::writeInt(file,L"DodgeKey",dodgeKey);
@@ -238,6 +245,7 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"HoldToMove",holdToMove?1:0);
         ok&=Hotkeys::writeInt(file,L"WaitForCast",waitForCast?1:0);
         ok&=Hotkeys::writeInt(file,L"Preview",preview?1:0);
+        ok&=Hotkeys::writeInt(file,L"ShowRanges",showRanges?1:0);
         ok&=Hotkeys::writeInt(file,L"MapRoute",mapRoute?1:0);
         ok&=Hotkeys::writeInt(file,L"ShowHud",showHud?1:0);
         return ok;
@@ -262,7 +270,10 @@ struct WalkerConfig {
         look              =(int)GetPrivateProfileIntW(L"Walker",L"Look",look,file);
         navMode           =(int)GetPrivateProfileIntW(L"Walker",L"NavMode",navMode,file);
         kiteEnabled       =GetPrivateProfileIntW(L"Walker",L"KiteEnabled",kiteEnabled?1:0,file)!=0;
+        kiteAlwaysStrafe  =GetPrivateProfileIntW(L"Walker",L"KiteAlwaysStrafe",kiteAlwaysStrafe?1:0,file)!=0;
         kiteRange         =(int)GetPrivateProfileIntW(L"Walker",L"KiteRange",kiteRange,file);
+        continuousCast    =GetPrivateProfileIntW(L"Walker",L"ContinuousCast",continuousCast?1:0,file)!=0;
+        entangleLead      =GetPrivateProfileIntW(L"Walker",L"EntangleLead",entangleLead?1:0,file)!=0;
         avoidGroundEffects=GetPrivateProfileIntW(L"Walker",L"AvoidGroundEffects",avoidGroundEffects?1:0,file)!=0;
         dodgeEnabled      =GetPrivateProfileIntW(L"Walker",L"DodgeEnabled",dodgeEnabled?1:0,file)!=0;
         dodgeKey          =(int)GetPrivateProfileIntW(L"Walker",L"DodgeKey",dodgeKey,file);
@@ -281,6 +292,7 @@ struct WalkerConfig {
         holdToMove        =GetPrivateProfileIntW(L"Walker",L"HoldToMove",holdToMove?1:0,file)!=0;
         waitForCast       =GetPrivateProfileIntW(L"Walker",L"WaitForCast",waitForCast?1:0,file)!=0;
         preview           =GetPrivateProfileIntW(L"Walker",L"Preview",preview?1:0,file)!=0;
+        showRanges        =GetPrivateProfileIntW(L"Walker",L"ShowRanges",showRanges?1:0,file)!=0;
         mapRoute          =GetPrivateProfileIntW(L"Walker",L"MapRoute",mapRoute?1:0,file)!=0;
         showHud           =GetPrivateProfileIntW(L"Walker",L"ShowHud",showHud?1:0,file)!=0;
         clamp();
