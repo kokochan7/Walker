@@ -1,5 +1,6 @@
 #include "Win.h"
 #include "Logic.h"
+#include "imgui_internal.h"
 extern "C" __declspec(dllimport) HANDLE GetStdHandle(DWORD);
 extern "C" __declspec(dllimport) int WriteFile(HANDLE,const void*,DWORD,DWORD*,void*);
 extern "C" __declspec(dllimport) const char* GetCommandLineA();
@@ -72,6 +73,81 @@ static void setup(){
     b.snap.vitals.current_hp=20;b.snap.player.grid_x=10;b.snap.player.grid_y=34;
     b.snap.player.world_x=100;b.snap.player.world_y=340;
 }
+// These are ImGui events sent to the offline settings context only.
+// No window or game is active in this mock. No Windows input is generated.
+struct SettingsTest {
+    HostPlugin* plugin;
+    ImGuiContext* ctx;
+    ImGuiContext* overlay;
+    ImGuiID comboId=0;
+    float comboY=0,font=0;
+    int frameIndex=0;
+    bool grewInPlugin=false;
+    char transcript[2048]={};
+    void frame(float x=-100,float y=-100,int click=-1,bool record=false) {
+        ImGui::SetCurrentContext(ctx);
+        PluginSDK_BindImGui(plugin,ctx);
+        auto& io=ImGui::GetIO();
+        io.AddMousePosEvent(x,y);
+        if(click>=0)io.AddMouseButtonEvent(0,click!=0);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({20,20});
+        ImGui::SetNextWindowSize({650,620});
+        ImGui::Begin("Mock settings");
+        auto* dl=ImGui::GetWindowDrawList();
+        // Host creates and later destroys the draw list that the DLL expands.
+        dl->AddRectFilled({24,23},{30,30},IM_COL32_WHITE);
+        int capacity=dl->VtxBuffer.Capacity;
+        font=ImGui::GetFontSize();comboId=ImGui::GetID("Primary spell");
+        if(record)ImGui::LogToBuffer();
+        plugin->DrawSettings();
+        if(record){
+            copyText(transcript,sizeof(transcript),ctx->LogBuffer.c_str());
+            ImGui::LogFinish();
+        }
+        grewInPlugin|=capacity>0&&dl->VtxBuffer.Capacity>capacity;
+        if(frameIndex++%23==0)
+            for(int i=0;i<500;i++)dl->AddRectFilled({26,24},{28,26},IM_COL32_WHITE);
+        ImGui::End();ImGui::Render();
+        ImGui::SetCurrentContext(overlay);
+        PluginSDK_BindImGui(plugin,overlay);
+        ImGui::NewFrame();plugin->DrawUI();ImGui::Render();
+        ImGui::SetCurrentContext(ctx);
+    }
+    void findPrimary(){
+        frame();frame();frame(-100,-100,-1,true);
+        check(ImGui::GetDrawData()->TotalVtxCount>100,"plugin settings rendered in ImGui host");
+        check(grewInPlugin,"DLL grew a draw buffer allocated by the host");
+        check(strstr(transcript,"WALKER 1.0.2")!=nullptr,"display the installed version in settings");
+        check(strstr(transcript,"{ Q } Primary spell")!=nullptr,"primary spell starts on Q");
+        for(int y=45;y<300;y+=6){
+            frame(80,float(y));
+            if(ctx->HoveredId==comboId){comboY=float(y)+5;break;}
+        }
+        check(comboY!=0,"primary spell dropdown located");
+    }
+    bool change(int row,char selected){
+        frame(80,comboY);frame(80,comboY,1);frame(80,comboY,0);
+        frame();frame();
+        if(ctx->OpenPopupStack.Size!=1)return false;
+        auto* popup=ctx->OpenPopupStack[0].Window;
+        if(!popup)return false;
+        auto& style=ImGui::GetStyle();
+        float x=popup->Pos.x+34;
+        float y=popup->DC.CursorStartPos.y+row*(font+style.ItemSpacing.y)+font*.5f;
+        if(!popup->ClipRect.Contains(ImVec2(x,y)))return false;
+        frame(x,y);frame(x,y,1);frame(x,y,0);frame(-100,-100,-1,true);
+        char want[]="{ Q } Primary spell";want[2]=selected;
+        return ctx->OpenPopupStack.Size==0&&strstr(transcript,want);
+    }
+};
+static ImGuiContext* newContext(){
+    auto* ctx=ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1024,768};
+    io.Fonts->AddFontDefault();io.Fonts->Build();return ctx;
+}
+
 extern "C" void StartChecks(){
     Initialize();setup();
     const char* token=strstr(GetCommandLineA(),"--folder=");
@@ -105,18 +181,22 @@ extern "C" void StartChecks(){
     check(b.route->state==-1,"blocked destination");
     b.reset();free(b.route);
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"1.0.1"),"DLL metadata");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"1.0.2"),"DLL metadata");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
-    auto* ctx=ImGui::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1024,768};
-    io.Fonts->AddFontDefault();io.Fonts->Build();
+    auto* ctx=newContext();auto* overlay=newContext();
+    ImGui::SetCurrentContext(ctx);
     h.imgui_context=ctx;PluginSDK_AttachHost(plugin,&h,path);PluginSDK_BindImGui(plugin,ctx);
     plugin->OnEnable(false);
-    for(int i=0;i<2;i++){
-        ImGui::NewFrame();ImGui::SetNextWindowSize({650,620});ImGui::Begin("Mock settings");
-        plugin->DrawSettings();ImGui::End();plugin->DrawUI();ImGui::Render();
+    SettingsTest ui{plugin,ctx,overlay};
+    ui.findPrimary();
+    check(ui.change(17,'R'),"open Primary spell and change Q to R");
+    check(ui.change(16,'Q'),"reopen Primary spell and restore Q");
+    for(int i=0;i<100;i++){
+        if(!ui.change(i%2?16:17,i%2?'Q':'R'))check(false,"dropdown cycle");
     }
-    check(ImGui::GetDrawData()->TotalVtxCount>100,"plugin settings rendered in ImGui host");
-    plugin->SaveSettings();plugin->OnDisable();DestroyPlugin(plugin);ImGui::DestroyContext(ctx);
+    check(true,"100 additional dropdown selections across two ImGui contexts");
+    plugin->SaveSettings();plugin->OnDisable();DestroyPlugin(plugin);
+    ImGui::DestroyContext(overlay);ImGui::DestroyContext(ctx);
     check(true,"native shutdown");ExitProcess(0);
 }
 

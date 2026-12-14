@@ -1,5 +1,6 @@
 #include "Win.h"
 #include "Logic.h"
+static constexpr char version[]="1.0.2";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -76,7 +77,7 @@ struct Walker final:PluginV6 {
     void DrawSettings()override{
         if(!gui)return;
         ImGui::SetCurrentContext(gui);
-        ImGui::TextColored({.38f,.91f,.75f,1},"WALKER    /    ENDGAME");
+        ImGui::TextColored({.38f,.91f,.75f,1},"WALKER %s    /    ENDGAME",version);
         if(!b.h){ImGui::TextUnformatted("Incompatible host. SDK v6 with area IDs required.");return;}
         if(!live){ImGui::TextUnformatted("Enable the plugin first.");return;}
         ImGui::Text("AltRadar    %d boss rules    |    %s",b.targets.count,b.area[0]?b.area:"No active map");
@@ -161,7 +162,7 @@ inline void* operator new(size_t,void* p) noexcept{return p;}
 #define EXPORT extern "C" __declspec(dllexport)
 EXPORT const PluginInfoAbi* PluginSDK_GetInfo(){
     static const PluginInfoAbi info={sizeof(PluginInfoAbi),PLUGIN_INFO_ABI_VERSION,PLUGIN_SDK_VERSION,
-        IMGUI_VERSION_NUM,"Walker","Walker","1.0.1","kokochan7",
+        IMGUI_VERSION_NUM,"Walker","Walker",version,"kokochan7",
         "Uses AltRadar's endgame targets and the host terrain grid for hold-to-run casting and movement."};
     return &info;
 }

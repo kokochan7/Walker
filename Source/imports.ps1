@@ -6,8 +6,9 @@ function New-Imports([string]$lib,[string]$functions){
 }
 New-Imports kernel32 'GetTickCount64 GetModuleFileNameW CreateFileW GetFileSize ReadFile CloseHandle ExitProcess GetStdHandle GetCommandLineA WriteFile MultiByteToWideChar'
 New-Imports user32 'GetForegroundWindow GetAsyncKeyState GetClientRect GetWindowThreadProcessId ClientToScreen GetSystemMetrics SendInput'
-New-Imports msvcrt 'malloc calloc free realloc memcpy memmove memset memcmp memchr strlen strcmp strncmp strchr strrchr strstr strcpy strncpy strcat strspn strcspn strtol strtoul atof atoi qsort abs printf fprintf vfprintf _vsnprintf sscanf sprintf fflush fclose _time64 _localtime64_s fabs sqrt ceil floor acos asin cos sin tan log log10 exp atan2 fmod pow'
-New-Imports ucrtbase 'sqrtf ceilf floorf acosf asinf cosf sinf tanf logf log10f expf atan2f fmodf powf roundf round'
+# Share the host's Universal CRT heap for all buffers that can cross ImGui contexts.
+New-Imports api-ms-win-crt-heap-l1-1-0 'malloc calloc free realloc'
+New-Imports ucrtbase '__stdio_common_vsprintf __stdio_common_vsscanf memcpy memmove memset memcmp memchr strlen strcmp strncmp strchr strrchr strstr strcpy strncpy strcat strspn strcspn strtol strtoul atof atoi qsort abs fflush fclose _time64 _localtime64_s fabs sqrt ceil floor acos asin cos sin tan log log10 exp atan2 fmod pow sqrtf ceilf floorf acosf asinf cosf sinf tanf logf log10f expf atan2f fmodf powf roundf round'
 New-Imports ntdll '__chkstk'
 
 

@@ -1,3 +1,4 @@
+PASS shared Universal CRT heap imports and no legacy msvcrt dependency
 PASS config path supplied
 PASS read all 86 enabled boss definitions
 PASS wildcard target
@@ -21,4 +22,11 @@ PASS blocked destination
 PASS DLL metadata
 PASS native factory and virtual dispatch
 PASS plugin settings rendered in ImGui host
+PASS DLL grew a draw buffer allocated by the host
+PASS display the installed version in settings
+PASS primary spell starts on Q
+PASS primary spell dropdown located
+PASS open Primary spell and change Q to R
+PASS reopen Primary spell and restore Q
+PASS 100 additional dropdown selections across two ImGui contexts
 PASS native shutdown

@@ -1,0 +1,25 @@
+name: Publish Walker 1.0.2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-1.0.2.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo '8377c4c5179ac92c277f27f16f3000c6a02f1f7012ccdd8c73c391363e38edc8  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo '442a5c842084d6e2c03c08dfe04473ed1dd3671ae68d4f392ace06f9d5f5aaf9  Walker.dll' | sha256sum -c -
+          gh release create v1.0.2 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 1.0.2' --notes 'Walker 1.0.2 uses the Universal CRT heap shared with PoeFixer to address the settings crash. The offline test host verified 102 primary spell changes. Live gameplay has not been tested. If 1.0.1 crashes on startup, close PoeFixer and extract Walker.zip beside Fixer.exe, replacing Plugins/Walker/Walker.dll. Confirm WALKER 1.0.2 in settings and test in preview first.'

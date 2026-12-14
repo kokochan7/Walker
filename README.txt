@@ -1,4 +1,14 @@
-Walker 1.0.1     |     Native x64 DLL for PoeFixer SDK v6 and ImGui 19300
+Walker 1.0.2     |     Native x64 DLL for PoeFixer SDK v6 and ImGui 19300
+
+Upgrading from 1.0.1 after a crash
+Close PoeFixer before replacing the DLL. If it crashes on startup, move the
+old Plugins\Walker folder outside Plugins and extract the new Walker.zip
+beside Fixer.exe. Confirm the settings header says WALKER 1.0.2 before
+changing the primary spell. Keep input off during that check.
+
+This Windows x64 C++ build uses the same Universal CRT heap API as PoeFixer.
+Version 1.0.1 used the legacy CRT when resizing shared ImGui buffers. The
+new build rejects that dependency and includes x64 unwind information.
 
 Installation
 In PoeFixer, open Plugins, then Add from GitHub. Enter the repository URL
@@ -58,12 +68,13 @@ and cannot guarantee cooldown, mana or skill availability.
 
 Verification and source
 The DLL was loaded and exercised offline using a simulated SDK host, including
-an ImGui frame and plugin shutdown. Checks.txt records results. No live game
-or keyboard/mouse output was tested. No settings were installed or replaced.
+switching between menu and overlay contexts, growing host buffers and
+changing Q to R and back, then 100 additional selections. Checks.txt records
+the results. No live gameplay or Windows input was tested.
 Source uses PluginAbi.h, the SDK v6 virtual lifecycle order and the supplied
 ImGui sources. Rebuild with PowerShell 7, Windows x64 Clang and LLD (tested
 with LLVM 22). Supply paths to the extracted ExamplePlugin-master folder
-and the LLVM directory containing clang.exe and lld.exe.
+and the LLVM directory containing clang.exe, lld.exe and llvm-readobj.exe.
   .\Source\Build.ps1 -ExampleRoot 'C:\path\ExamplePlugin-master' -LlvmDir 'C:\path\llvm'
 Add -FixerRoot 'C:\path\PoeFixer' for the offline test suite against the
 original 86-rule config. Run from a writable build folder. Build output is

@@ -48,3 +48,20 @@ static void Initialize(){
 }
 
 extern "C" float fabsf(float x){return __builtin_fabsf(x);}
+
+// Match the UCRT entry points normally supplied by the MSVC inline stdio headers.
+// Use legacy snprintf truncation semantics expected by Dear ImGui on Windows.
+extern "C" {
+int __stdio_common_vsprintf(U64, char*, size_t, const char*, void*, va_list);
+int __stdio_common_vsscanf(U64, const char*, size_t, const char*, void*, va_list);
+int _vsnprintf(char* buf,size_t len,const char* format,va_list args) {
+    return __stdio_common_vsprintf(1,buf,len,format,nullptr,args);
+}
+int sscanf(const char* src,const char* format,...) {
+    va_list args;
+    va_start(args,format);
+    int rc=__stdio_common_vsscanf(0,src,(size_t)-1,format,nullptr,args);
+    va_end(args);
+    return rc;
+}
+}
