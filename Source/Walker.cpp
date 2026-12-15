@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.8.0";
+static constexpr char version[]="2.9.0";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -592,7 +592,7 @@ struct Walker final : PluginV6 {
         detachedFlag=0;stallCount=dodgeCount=interactCount=0;
         subscribeEvents();
         reload();
-        b.logInfo("Walker 2.8.0 enabled");
+        b.logInfo("Walker 2.9.0 enabled");
     }
 
     void OnDisable()override{
@@ -755,10 +755,10 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Priority 1: Combat & Skills Card ---
+        // --- Tier 1 & 4: Combat & Skills Card ---
         bool changed=false;
         beginCard("##walkerCombat");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 1: Combat & Skills");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Tier 1 & 4: Combat & Skills (Close <=38c / Boss first, Stragglers after Loot)");
         ImGui::Separator();
         const char* keys="A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0";
         const char* optKeys="Off\0A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0";
@@ -786,9 +786,9 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Kiting, Entangle, Ground Effects & Dodge Roll Card ---
+        // --- Tier 0: Kiting, Entangle, Ground Effects & Dodge Roll Card ---
         beginCard("##walkerEvasion");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Kiting, Entangle, Ground Effects & Dodge Roll");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Tier 0: Safety, Kiting, Entangle, Ground Effects & Dodge Roll");
         ImGui::Separator();
         changed|=ImGui::Checkbox("Kite enemies while casting (create distance when close)###kite",&cfg.kiteEnabled);
         if(cfg.kiteEnabled){
@@ -812,11 +812,11 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Priority 2: Looting (Pick My Loot) Card ---
+        // --- Tier 3: Looting (Pick My Loot) Card ---
         beginCard("##walkerLoot");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 2: Looting (Pick My Loot)");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Tier 3: Looting (Pick My Loot — right after immediate pack dies)");
         ImGui::Separator();
-        changed|=ImGui::Checkbox("Yield to Pick My Loot after nearby monsters are cleared###lootYield",&cfg.lootYieldEnabled);
+        changed|=ImGui::Checkbox("Yield to Pick My Loot after immediate threats are cleared###lootYield",&cfg.lootYieldEnabled);
         if(cfg.lootYieldEnabled){
             changed|=ImGui::SliderInt("Loot detection range###lootRange",&cfg.lootRange,15,80,"%d cells");
             changed|=ImGui::SliderInt("Loot pickup wait window###lootWait",&cfg.lootWaitMs,200,2500,"%d ms");
@@ -825,9 +825,9 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Priority 3: Auto-Interact Card (Chests, Supplies, Shrines, Effigies) ---
+        // --- Tier 2 & 5: Auto-Interact Card (Shrines, Supplies, Chests, Effigies) ---
         beginCard("##walkerInteract");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 3: Auto-Interact (Chests, Supplies, Shrines, Effigies)");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Tier 2 & 5: Auto-Interact (Shrines early <=35c; Supplies, Chests & Effigies safe)");
         ImGui::Separator();
         changed|=ImGui::Checkbox("Auto-interact with nearby objects when in range###interactOn",&cfg.interactEnabled);
         if(cfg.interactEnabled){
@@ -855,9 +855,9 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Priority 3: Endgame Mechanics Card ---
+        // --- Tier 2 & 6: Endgame Mechanics Card ---
         beginCard("##walkerMechanics");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 3: Endgame Mechanics");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Tier 2 & 6: Endgame Mechanics (Delirium early; Breach/Abyss -> Essence -> Ritual -> Expedition)");
         ImGui::Separator();
         changed|=ImGui::Checkbox("Essences (click monoliths & imprisoned rares)###mechEss",&cfg.mechEssence);
         changed|=ImGui::Checkbox("Expedition (auto-place optimal charges & detonate)###mechExp",&cfg.mechExpedition);
@@ -880,9 +880,9 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Priority 4: Navigation & Pathfinding Card ---
+        // --- Tier 7: Navigation & Exploration Card ---
         beginCard("##walkerNav");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 4: Navigation & Exploration");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Tier 7: Navigation & Exploration");
         ImGui::Separator();
         int actMode=cfg.toggleMode?0:1;
         if(ImGui::Combo("Run activation###actMode",&actMode,"Toggle to run (press once)\0Hold to run\0")){
@@ -1266,8 +1266,8 @@ struct Walker final : PluginV6 {
             progressAt=0;
             expPlaceStage=0;
 
-            // Walk-over triggers (Breach hand, Delirium Mirror, Abyss crack): walk straight through them!
-            if(b.interactKind==InteractWalkOver){
+            // Walk-over triggers (Delirium Mirror, Breach hand, Abyss crack): walk straight through them!
+            if(isWalkOverKind(b.interactKind)){
                 if(b.interactDistSq<=10*10){
                     input.releaseMove();
                     b.ignoreInteract(b.interactId,now,15000);
@@ -1475,7 +1475,7 @@ EXPORT const PluginInfoAbi* PluginSDK_GetInfo(){
         "Walker",
         version,
         "kokochan7",
-        "SDK v6 WASD assistant: Combat -> Loot -> Interact/Mechanics (Essence, Expedition, Breach, Ritual, Delirium, Abyss, Incursion) -> Explore."
+        "SDK v6 WASD assistant: 7-tier priority (Immediate Combat -> Shrines/Delirium -> Loot -> Stragglers -> Supplies/Chests -> Mechanics/Expedition -> Explore)."
     };
     return &info;
 }

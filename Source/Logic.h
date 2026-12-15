@@ -29,13 +29,15 @@ struct Hazard {
 
 enum InteractKind : int {
     InteractNone     = 0,
-    InteractShrine   = 1,
-    InteractChest    = 2, // Chests, Strongboxes, Supplies, Caches, Breach Hands, Abyssal Troves
-    InteractEssence  = 3, // Imprisoned Essence monsters / Essence Monoliths
-    InteractSpecial  = 4, // Effigies, Reliquaries, Azmeri Wisps
-    InteractMechanic = 5, // Click-to-activate endgame mechanics (Ritual Altar, Incursion devices)
-    InteractWalkOver = 6, // Walk-through triggers (Delirium Mirror, Breach starter, Abyss crack)
+    InteractShrine   = 1, // Tier 2 (<=35c) / Tier 5 (>35c): Shrines
+    InteractChest    = 2, // Tier 5: Chests, Strongboxes, Supplies, Caches, Breach Hands, Abyssal Troves
+    InteractEssence  = 3, // Tier 6: Imprisoned Essence monsters / Essence Monoliths
+    InteractSpecial  = 4, // Tier 5: Effigies, Reliquaries, Azmeri Wisps
+    InteractMechanic = 5, // Tier 6: Click-to-activate wave mechanics (Ritual Altar, Incursion devices)
+    InteractWalkOver = 6, // Tier 6: Walk-through wave triggers (Breach starter, Abyss crack)
+    InteractDelirium = 7, // Tier 2 (<=35c) / Tier 6 (>35c): Delirium Mirror walk-through trigger
 };
+static inline bool isWalkOverKind(int k){return k==InteractWalkOver||k==InteractDelirium;}
 
 struct ExpNode {
     Cell p;
@@ -221,10 +223,13 @@ struct Logic {
     U64 lootWaitUntil=0;
     bool lootWaitActive=false;
 
-    // Priority 2: Nearby world interactables (Chests, Rare Supplies, Shrines, Effigies, Pots)
+    // 7-Tier Priority constants & world interactables state
+    static constexpr int kImmediateCombatRange=38; // Tier 1 Immediate Combat radius (cells)
+    static constexpr int kTier2Range=35;           // Tier 2 Instant Buffs (Shrines & Delirium Mirrors) radius
     static constexpr int kMaxInteract=12;
     static constexpr int kMaxInteractRec=32;
     static constexpr int kInteractClickDist=22; // cells from prop/walkable edge within which clicking works
+    bool hasImmediateEnemy=false;
     struct NearbyProbe {
         unsigned id;
         int type,state,rarity,distCells;
@@ -797,7 +802,7 @@ struct Logic {
                 if(b.mechEssence&&hasPath&&isEssencePath(buf)&&c->targetable){
                     kind=InteractEssence;highVal=true;
                 }else if(b.mechDelirium&&hasPath&&isDeliriumMirrorPath(buf)){
-                    kind=InteractWalkOver;highVal=true;
+                    kind=InteractDelirium;highVal=true;
                 }else if(b.mechBreach&&hasPath&&isBreachWalkPath(buf)){
                     kind=InteractWalkOver;highVal=true;
                 }else if(b.mechAbyss&&hasPath&&isAbyssWalkPath(buf)){
@@ -977,8 +982,11 @@ struct Logic {
         int approachD=dist(player,approach);
         int effD=low(d,approachD);
         int score=effD;
-        if(kind==InteractShrine)score=effD*50/100;
-        else if(kind==InteractEssence)score=effD*52/100;
+        if(kind==InteractShrine)score=effD*45/100;
+        else if(kind==InteractDelirium)score=effD*48/100;
+        else if(kind==InteractWalkOver)score=effD*45/100;          // Tier 6a: Breach / Abyss
+        else if(kind==InteractEssence)score=effD*65/100+2000;      // Tier 6b: Essence
+        else if(kind==InteractMechanic)score=effD*85/100+5000;     // Tier 6c: Ritual / Incursion
         else if(highVal)score=effD*58/100;
         else if(kind==InteractSpecial)score=effD*75/100;
         else score=effD*85/100;
@@ -1108,6 +1116,9 @@ struct Logic {
         incomingThreat=false;
         aimLeadApplied=false;
         aimHpPool=0;
+        hasImmediateEnemy=false;
+        int immR=low(radius,kImmediateCombatRange);
+        int immSq=immR*immR;
 
         bool picked=false;
         int checkedActors=0;
@@ -1116,6 +1127,7 @@ struct Logic {
         for(int i=0;i<nHit;i++){
             const Hit& t=hits[i];
 
+            if(t.tier==0||t.d<=immSq)hasImmediateEnemy=true;
             if(!picked){
                 aimX=t.x;aimY=t.y;aimCell=t.p;aimId=t.id;stickyId=t.id;
                 aimRarity=t.rarity;aimTier=t.tier;aimHpPool=t.hpPool;
@@ -1250,7 +1262,26 @@ struct Logic {
         lootWaitActive=(nVis>0&&lootWaitUntil>0&&now<lootWaitUntil);
     }
 
-    bool chooseInteract(U64 now){
+    static bool matchesInteractTier(int kind,int effD,int tierFilter){
+        if(tierFilter==0)return true;
+        int t2Sq=kTier2Range*kTier2Range;
+        if(tierFilter==2){
+            // Tier 2: Instant Buffs & Triggers (Shrines & Delirium Mirrors within 35 cells)
+            return (kind==InteractShrine||kind==InteractDelirium)&&effD<=t2Sq;
+        }
+        if(tierFilter==5){
+            // Tier 5: Safe Interactions (Supplies, Chests, Clasped Hands, Troves, Effigies, distant Shrines)
+            return kind==InteractChest||kind==InteractSpecial||(kind==InteractShrine&&effD>t2Sq);
+        }
+        if(tierFilter==6){
+            // Tier 6: Wave-Spawning Mechanics (Breach, Abyss, Essence, Ritual, Incursion, distant Delirium)
+            return kind==InteractWalkOver||kind==InteractEssence||kind==InteractMechanic||
+                   (kind==InteractDelirium&&effD>t2Sq);
+        }
+        return false;
+    }
+
+    bool chooseInteract(U64 now,int tierFilter=0){
         interactId=0;
         interactKind=InteractNone;
         interactDistSq=0;
@@ -1261,6 +1292,7 @@ struct Logic {
             const InteractCand& t=interacts[i];
             if(isInteractIgnored(t.id,now))continue;
             int effD=low(t.d,t.approachD);
+            if(!matchesInteractTier(t.kind,effD,tierFilter))continue;
             // In Combat-Only mode, never walk toward distant props — only click if already in reach.
             if(navMode==NavCombatOnly&&effD>kInteractClickDist*kInteractClickDist)continue;
 
@@ -1291,7 +1323,7 @@ struct Logic {
                     shrineConfirmed=true;
                 }
             }
-            if(t.kind!=InteractWalkOver&&t.targetable&&h->components.read_targetable){
+            if(!isWalkOverKind(t.kind)&&t.targetable&&h->components.read_targetable){
                 TargetableAbi tg{};
                 if(h->components.read_targetable(t.targetable,&tg)&&tg.valid){
                     if(tg.hidden_from_player)continue;
@@ -1319,6 +1351,44 @@ struct Logic {
             return true;
         }
         return false;
+    }
+
+    bool tryEnterInteract(U64 now,int tierFilter){
+        float savedAimX=aimX,savedAimY=aimY;
+        unsigned savedAimId=aimId;
+        if(!chooseInteract(now,tierFilter))return false;
+        if(interactNeedsRoute&&route){
+            if(goalKind!=GoalInteract||dist(goal,interactApproach)>4*4){
+                setGoal(interactApproach,GoalInteract);
+            }
+            if(!route->state)route->begin(grid,player,goal);
+            if(route->state==1)route->advance(grid,3500);
+            if(route->state!=2){
+                // Behind a sealed dungeon wall or impassable barrier: reject cleanly and restore combat aim!
+                ignoreInteract(interactId,now,15000);
+                interactId=0;interactKind=InteractNone;
+                hasGoal=false;goalKind=GoalNone;
+                route->reset();
+                aimX=savedAimX;aimY=savedAimY;aimId=savedAimId;
+                return false;
+            }
+            Cell stepCell{};
+            if(route->step(grid,player,look,stepCell)){
+                hasInteractApproachScreen=projectCell(stepCell,interactApproachX,interactApproachY);
+            }
+        }
+        intent=3;
+        switch(interactKind){
+            case InteractShrine:   status="Activating Shrine"; break;
+            case InteractDelirium: status="Triggering Delirium Mirror"; break;
+            case InteractChest:    status="Opening Chest / Supplies"; break;
+            case InteractEssence:  status="Releasing Essence"; break;
+            case InteractSpecial:  status="Activating Effigy / Special"; break;
+            case InteractMechanic: status="Activating Ritual / Incursion"; break;
+            case InteractWalkOver: status="Triggering Breach / Abyss"; break;
+            default:               status="Interacting"; break;
+        }
+        return true;
     }
 
     void trackDamageBurst(U64 now){
@@ -2030,7 +2100,7 @@ struct Logic {
         evaluateKiteAndDodge(hasEnemy);
         updateLootPriority(now);
 
-        // Safety guard: immediately step out of lethal Ground Effects when no enemy is in range.
+        // Tier 0 (Safety): immediately step out of lethal Ground Effects when no enemy is in range.
         if(inHazard&&hasKiteAim&&!hasEnemy&&navMode!=NavCombatOnly){
             aimX=kiteAimX;aimY=kiteAimY;
             intent=2;
@@ -2038,69 +2108,51 @@ struct Logic {
             return;
         }
 
-        // Priority 1: Combat — Attack nearby Monsters first (Unique -> Rare -> Magic -> Normal, Entangle + Vines).
-        if(hasEnemy){
+        auto enterCombat=[&](bool extended){
             intent=1;
             if(inHazard)status="Kiting out of ground effect";
             else if(needKite)status=(aimTier==0)?"Kiting Unique / Boss":(aimTier==1)?"Kiting Rare":"Kiting & casting";
             else if(combatStrafe)status=(aimTier==0)?"Strafing Unique / Boss":(aimTier==1)?"Strafing Rare":"Strafing & casting";
-            else status=(aimTier==0)?"Focusing Unique / Boss":(aimTier==1)?"Focusing Rare":(aimTier==2)?"Focusing Magic":"Engaging target";
+            else if(aimTier==0)status="Focusing Unique / Boss";
+            else if(aimTier==1)status="Focusing Rare";
+            else if(aimTier==2)status="Focusing Magic";
+            else status=extended?"Clearing straggler":"Engaging target";
+        };
+
+        // Tier 1: Immediate Combat — Close threats (<=38c) & any Unique/Boss in range.
+        if(hasImmediateEnemy){
+            enterCombat(false);
             return;
         }
 
-        // Priority 2: Looting — Yield to Pick My Loot for filter-visible ground drops.
+        // Tier 2: Instant Buffs & Triggers — Nearby Shrines & Delirium Mirrors (<=35c).
+        if(tryEnterInteract(now,2))return;
+
+        // Tier 3: Looting — Yield to Pick My Loot before far stragglers pull you away!
         if(lootYieldEnabled&&(lootWaitActive||hostAutoActive)){
             intent=4;
             status="Waiting for Pick My Loot";
             return;
         }
 
-        // Priority 3: World Interactions & Endgame Mechanics
-        // (Essences, Shrines, Chests/Supplies, Effigies, Expedition, Breach, Ritual, Delirium, Abyss, Incursion).
-        if(chooseInteract(now)){
-            bool interactValid=true;
-            if(interactNeedsRoute&&route){
-                if(goalKind!=GoalInteract||dist(goal,interactApproach)>4*4){
-                    setGoal(interactApproach,GoalInteract);
-                }
-                if(!route->state)route->begin(grid,player,goal);
-                if(route->state==1)route->advance(grid,3500);
-                if(route->state!=2){
-                    // Behind a sealed dungeon wall or too far around an impassable barrier: reject cleanly!
-                    ignoreInteract(interactId,now,15000);
-                    interactId=0;interactKind=InteractNone;
-                    hasGoal=false;goalKind=GoalNone;
-                    route->reset();
-                    interactValid=false;
-                }else{
-                    Cell stepCell{};
-                    if(route->step(grid,player,look,stepCell)){
-                        hasInteractApproachScreen=projectCell(stepCell,interactApproachX,interactApproachY);
-                    }
-                }
-            }
-            if(interactValid){
-                intent=3;
-                switch(interactKind){
-                    case InteractShrine:   status="Activating Shrine"; break;
-                    case InteractChest:    status="Opening Chest / Supplies"; break;
-                    case InteractEssence:  status="Releasing Essence"; break;
-                    case InteractSpecial:  status="Activating Effigy / Special"; break;
-                    case InteractMechanic: status="Activating Endgame Mechanic"; break;
-                    case InteractWalkOver: status="Triggering Breach / Delirium / Abyss"; break;
-                    default:               status="Interacting"; break;
-                }
-                return;
-            }
+        // Tier 4: Extended Combat — Clean up remaining screen-edge stragglers (38c..radius).
+        if(hasEnemy){
+            enterCombat(true);
+            return;
         }
 
-        // Priority 3b: Expedition optimal explosive placement & detonation (once nearby monsters & loot are clear).
+        // Tier 5: Safe Interactions — Supplies, Chests, Strongboxes, Clasped Hands, Troves, Effigies.
+        if(tryEnterInteract(now,5))return;
+
+        // Tier 6: Wave-Spawning Mechanics — Breach / Abyss -> Essence -> Ritual / Incursion -> Expedition.
+        if(tryEnterInteract(now,6))return;
         if(prepareExpeditionStep()){
             intent=5;
             status=(expAction==1)?"Expedition: placing optimal charge":"Expedition: detonating charges";
             return;
         }
 
+        // Tier 7: Exploration — Unexplored Frontier -> High-Density Packs -> Boss.
         if(navMode==NavCombatOnly){
             status="No enemies in range";
             return;

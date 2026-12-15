@@ -1,4 +1,21 @@
-Walker 2.8.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 2.9.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 2.9.0
+- 7-Tier Optimal Priority Order:
+  * Tier 0 (Safety): Reactive Dodge Roll & Ground Effect evasion always take top priority.
+  * Tier 1 (Immediate Combat): Close threats (<=38c) & any Unique/Boss in range are
+    eliminated first so you never die while looting or interacting.
+  * Tier 2 (Instant Buffs & Triggers): Nearby Shrines & Delirium Mirrors (<=35c)
+    activate early for immediate combat buffs and full-map Delirium fog.
+  * Tier 3 (Looting — Pick My Loot): Picks up filter-visible drops right after the
+    immediate pack dies, preventing far-edge stragglers from pulling you away.
+  * Tier 4 (Extended Combat): Cleans up remaining screen-edge stragglers (38c-65c).
+  * Tier 5 (Safe Interactions): Opens Supplies, Chests, Strongboxes, Clasped Hands,
+    Abyssal Troves, Effigies, and distant on-screen Shrines once the screen is clear.
+  * Tier 6 (Wave-Spawning Mechanics): Runs Breach / Abyss -> Essence -> Ritual /
+    Incursion -> Expedition (optimal charge placement & Detonator) only when combat,
+    drops, and passive chests are done.
+  * Tier 7 (Exploration): Unexplored Frontier -> High-Density Packs -> Boss.
 
 What's new in 2.8.0
 - New Global Priority Order (Monsters -> Looting -> Interactions & Mechanics -> Exploring):
@@ -190,7 +207,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.8.0 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.9.0 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.
