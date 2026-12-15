@@ -1,0 +1,25 @@
+name: Publish Walker 2.9.2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-2.9.2.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo 'd161131192f5e825bf89b18741ed1f3b89bc2513da71ac9c6cb05e2d6d7a6c1e  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo '9f784101da0978005b33a36d0257322f75be4e2727b670b451cc07297e47ad22  Walker.dll' | sha256sum -c -
+          gh release create v2.9.2 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 2.9.2' --notes 'Walker 2.9.2 fixes Vase clicking, Conquerors of Wraeclast Rare/Magic Supplies detection, and Checkpoint walk-near behavior, plus plugin-wide bug fixes and optimizations: (1) unconditionally excludes Vases, Pots (word-boundary safe), Urns, Amphoras, Racks, and unknown/pathless normal chests even with MinimapIcon; (2) enables POEFixer SDK wide entity scanning (sleeping/USELESS/decoration), reads ModsAbi rarity & MinimapIcon dat rows, snaps rays to the player side of wagons, and retries closer before ignoring; (3) never clicks Checkpoints, stops navigation ~20c away, and deflects Click-to-Move cursor aims; (4) pre-marks unwalkable void chunks, eliminates per-entity allocations, precomputes ring trig tables, and hardens ABI/Expedition/input handling. Close POEFixer and update via Plugins -> Plugin Manager / Add from GitHub, or extract Walker.zip beside Fixer.exe. Confirm WALKER 2.9.2 in Settings.'

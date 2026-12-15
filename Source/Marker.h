@@ -91,18 +91,24 @@ static void drawRangeRings(const Logic& b){
     const float py=b.snap.player.world_y;
     const float pz=b.snap.player.world_z;
 
+    static float kCos[40]={},kSin[40]={};
+    static bool trigReady=false;
+    if(!trigReady){
+        constexpr float kStep=6.2831853f/40.f;
+        for(int i=0;i<40;++i){float a=(float)i*kStep;kCos[i]=cosf(a);kSin[i]=sinf(a);}
+        trigReady=true;
+    }
+
     auto drawRing=[&](int cells,ImU32 lineCol,ImU32 textCol,const char* name,float labelAngle){
         if(cells<=0)return;
         const float rWorld=(float)cells*scale;
         constexpr int kSegs=40;
-        constexpr float kTwoPi=6.2831853f;
         bool hasPrev=false,hasFirst=false;
         float firstX=0,firstY=0,prevX=0,prevY=0;
 
         for(int i=0;i<kSegs;++i){
-            float a=(float)i*(kTwoPi/(float)kSegs);
             float sx=0,sy=0;
-            if(b.h->render.world_to_screen(px+cosf(a)*rWorld,py+sinf(a)*rWorld,pz,&sx,&sy)){
+            if(b.h->render.world_to_screen(px+kCos[i]*rWorld,py+kSin[i]*rWorld,pz,&sx,&sy)){
                 if(hasPrev)dl->AddLine({prevX,prevY},{sx,sy},lineCol,1.6f);
                 if(!hasFirst){firstX=sx;firstY=sy;hasFirst=true;}
                 prevX=sx;prevY=sy;hasPrev=true;

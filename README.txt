@@ -1,4 +1,28 @@
-Walker 2.9.1     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 2.9.2     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 2.9.2
+- Completely Stopped Clicking Vases & Breakable Clutter:
+  * Unconditionally excludes Vases, Pots (word-boundary safe so SupplyDepot/Outpost
+    are kept), Urns, Amphoras, Ceramics, Canisters, Jars, Vessels, Coffins, Boulders,
+    Weapon Racks, etc. even if they carry a MinimapIcon.
+  * Normal (white) chests now require an explicit known chest basename so unknown or
+    pathless breakables can never be clicked.
+- Fixed Conquerors of Wraeclast Rare (Yellow) & Magic (Blue) Supplies:
+  * Enables POEFixer SDK wide entity scanning (set_include_sleeping_entities +
+    PSDK_SCAN_INCLUDE_SLEEPING) while Walker is active so sleeping/USELESS/decoration
+    league caches are enumerated.
+  * Reads ModsAbi rarity & MinimapIcon dat rows, allows Magic/Rare soft-containers
+    (SupplyCrate/Sack/Barrel/Depot), snaps rays onto the player's side of large wagons,
+    waits for direct on-screen projection before clicking, and walks closer on retry.
+- Walk Near Checkpoints (Never Click):
+  * Checkpoints (by path or MinimapIcon) are never added as interactables, navigation
+    stops ~20 cells away ("Near checkpoint"), and Click-to-Move aims deflect away from
+    checkpoint screen positions.
+- Bug Fixes & Performance Optimizations:
+  * Pre-marks unwalkable void chunks on map load for faster frontier exploration,
+    eliminates per-entity string allocations with zero-alloc CI matching, hoists kite
+    distances, precomputes range-ring trig tables, fixes HAS_HOST_TAIL ABI safety,
+    adds synthetic-LMB grace & Expedition anti-stuck/dynamic replanning.
 
 What's new in 2.9.1
 - Disabled All Portals as Interactions:
@@ -214,7 +238,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.9.1 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.9.2 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

@@ -15,7 +15,7 @@ struct Grid{
     unsigned char* coarse=nullptr;
     int cw=0,ch=0;
 
-    // Coarse 16x16 chunk exploration map: 0=unvisited, 1=visited, 2=avoided/stalled.
+    // Coarse 16x16 chunk exploration map: 0=unvisited walkable, 1=visited, 2=avoided/stalled, 3=unwalkable void.
     unsigned char* visited=nullptr;
     int vw=0,vh=0;
 
@@ -100,7 +100,25 @@ struct Grid{
         vw=(w+15)/16;vh=(h+15)/16;
         if(vw<1||vh<1)return;
         visited=(unsigned char*)calloc((size_t)vw*(size_t)vh,1);
-        if(!visited){vw=vh=0;}
+        if(!visited){vw=vh=0;return;}
+        const int rowBytes=w/2;
+        for(int cy=0;cy<vh;++cy){
+            const int y0=cy*16,y1=low(h-1,y0+15);
+            for(int cx=0;cx<vw;++cx){
+                const int x0=cx*16,x1=low(w-1,x0+15);
+                const int bx0=x0/2,bx1=x1/2;
+                const unsigned char lastMask=(x1&1)?0xFFu:0x0Fu;
+                bool anyWalkable=false;
+                for(int y=y0;y<=y1&&!anyWalkable;++y){
+                    const unsigned char* row=data+(size_t)y*(size_t)rowBytes;
+                    for(int bx=bx0;bx<=bx1;++bx){
+                        unsigned char v=(bx<bx1)?row[bx]:(row[bx]&lastMask);
+                        if(v){anyWalkable=true;break;}
+                    }
+                }
+                if(!anyWalkable)visited[cy*vw+cx]=3;
+            }
+        }
     }
 
     void markVisited(Cell p,int radiusCells=62){
@@ -195,6 +213,11 @@ struct Grid{
                 if(walk({x,y})){out={x,y};return true;}
             }
         }
+        for(int y=y0;y<=y1;++y){
+            for(int x=x0;x<=x1;++x){
+                if(walk({x,y})){out={x,y};return true;}
+            }
+        }
         return false;
     }
 
@@ -276,17 +299,40 @@ struct Grid{
         return true;
     }
 
+    // Step from an embedded prop center straight toward the player until hitting the
+    // first walkable floor cell (guarantees exit on the player's side of a large wagon/cart).
+    bool snapToward(Cell target,Cell player,int maxR,Cell& out)const{
+        if(!inside(target))return false;
+        if(walk(target)){out=target;return true;}
+        int maxR2=maxR*maxR;
+        Cell cur=target;
+        int dx=ab(cur.x-player.x),dy=ab(cur.y-player.y);
+        int sx=cur.x<player.x?1:-1,sy=cur.y<player.y?1:-1,err=dx-dy;
+        while(!same(cur,player)){
+            int e=err*2;
+            if(e>-dy){err-=dy;cur.x+=sx;}
+            if(e<dx){err+=dx;cur.y+=sy;}
+            if(dist(target,cur)>maxR2)break;
+            if(walk(cur)){out=cur;return true;}
+        }
+        return false;
+    }
+
     // Interactable LOS & stand-point: large world props (Rare Supplies, wagons, Strongboxes,
-    // Shrines, Effigies) often sit 3-7 cells inside an unwalkable collision footprint.
-    // Snap to the nearest walkable floor cell adjacent to the prop and verify LOS to it.
+    // Shrines, Effigies) often sit 3-10+ cells inside an unwalkable collision footprint.
+    // Ray-exit toward the player first, then fall back to nearest walkable floor cell.
     bool clearInteractLine(Cell player,Cell target,Cell& approachOut)const{
-        if(clearSpellLine(player,target)){
+        if(walk(target)){
             approachOut=target;
-            if(!walk(approachOut))snap(approachOut,14);
+            return clearSpellLine(player,target);
+        }
+        Cell edge{};
+        if(snapToward(target,player,20,edge)&&clearSpellLine(player,edge)){
+            approachOut=edge;
             return true;
         }
         Cell stand=target;
-        if(!snap(stand,14))return false;
+        if(!snap(stand,20))return false;
         if(!clearSpellLine(player,stand))return false;
         approachOut=stand;
         return true;

@@ -22,6 +22,23 @@ static inline bool glob(const char* p,const char* s){
     return !*p;
 }
 
+static inline bool containsCI(const char* hay,const char* needle){
+    if(!hay||!needle||!*needle)return false;
+    for(const char* h=hay;*h;++h){
+        const char* a=h;const char* b=needle;
+        while(*a&&*b&&fold(*a)==fold(*b)){++a;++b;}
+        if(!*b)return true;
+    }
+    return false;
+}
+
+static inline const char* pathBasename(const char* path){
+    if(!path)return "";
+    const char* last=path;
+    for(const char* p=path;*p;++p)if(*p=='/'||*p=='\\')last=p+1;
+    return last;
+}
+
 static inline void copyText(char* out,int n,const char* in){
     if(!out||n<=0)return;
     if(!in){out[0]=0;return;}

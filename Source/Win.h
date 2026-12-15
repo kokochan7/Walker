@@ -19,11 +19,7 @@ static_assert(sizeof(RGInput)==40 && sizeof(PluginInfoAbi)==56);
 
 // Safe append-only HostAbi tail check (SDK v6 contract: read tail pointers only
 // when HostAbi::size_bytes covers the full pointer extent).
-template <typename T>
-static inline bool hasTail(const HostAbi* h,size_t offset,T ptr){
-    return h && h->size_bytes >= offset + sizeof(T) && ptr != nullptr;
-}
-#define HAS_HOST_TAIL(h,field) hasTail((h), offsetof(HostAbi, field), (h) ? (h)->field : nullptr)
+#define HAS_HOST_TAIL(h,field) ((h) && (h)->size_bytes >= offsetof(HostAbi, field) + sizeof((h)->field) && (h)->field != nullptr)
 
 extern "C" {
 void* calloc(size_t,size_t);

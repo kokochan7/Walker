@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.9.1";
+static constexpr char version[]="2.9.2";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -22,10 +22,10 @@ static inline bool keyDown(int k){return k>0&&(GetAsyncKeyState(k)&0x8000)!=0;}
 
 // Temporary user-input blockers (mouse clicks, modifiers, chat/menu keys).
 // Never permanently disarms Walker — simply pauses synthetic input until released.
-static inline bool userInputBusy(const Hotkeys& bind,int dodgeKey,int interactKey=0,int pulsedMouseBtn=0){
+static inline bool userInputBusy(const Hotkeys& bind,int dodgeKey,int interactKey=0,int pulsedMouseBtn=0,bool recentSynthMouse=false){
     static const int kBlock[]={0x1b,0x0d,0x09,0x11,0x12,0x5b,0x5c,0x01,0x02};
     for(int k:kBlock){
-        if(k==0x01&&pulsedMouseBtn==1)continue;
+        if(k==0x01&&(pulsedMouseBtn==1||recentSynthMouse))continue;
         if(k!=bind.run&&k!=dodgeKey&&k!=interactKey&&keyDown(k))return true;
     }
     return false;
@@ -58,6 +58,7 @@ struct InputDriver {
     int pulsedKey=0;
     int pulsedMouseBtn=0;   // 0=none, 1=LMB
     U64 pulseReleaseAt=0;
+    U64 lastMouseReleaseAt=0;
     U64 lastMouseAt=0;
     U64 lastCastAimAt=0;
     unsigned sentCount=0;
@@ -208,6 +209,7 @@ struct InputDriver {
         if(pulsedMouseBtn&&now>=pulseReleaseAt){
             sendMouseLeft(true);
             pulsedMouseBtn=0;pulseReleaseAt=0;
+            lastMouseReleaseAt=now;
         }
     }
 
@@ -223,6 +225,7 @@ struct InputDriver {
         releaseCast();
         if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
         if(pulsedMouseBtn){sendMouseLeft(true);pulsedMouseBtn=0;pulseReleaseAt=0;}
+        lastMouseReleaseAt=0;
         releaseMove();
     }
 
@@ -453,9 +456,9 @@ struct Walker final : PluginV6 {
     U64 nextCastAt=0,nextSecondaryAt=0,nextMoveAt=0,nextDodgeAt=0,lastDodgeAt=0;
     U64 nextInteractAt=0,interactApproachAt=0,interactStartAt=0;
     int expPlaceStage=0;
-    U64 expNextActAt=0;
+    U64 expNextActAt=0,expApproachAt=0;
     U64 lastLogicTick=0,progressAt=0,stamp=0,stampAt=0,settingsUntil=0;
-    Cell anchor{},interactAnchor{};
+    Cell anchor{},interactAnchor{},expAnchor{};
     unsigned interactApproachId=0;
     int lastNavGoalKind=GoalNone;
     static constexpr int kMaxSecTargets=32;
@@ -489,6 +492,15 @@ struct Walker final : PluginV6 {
     }
 
     const char* GetName()const override {return "Walker";}
+
+    void syncEntityScanFlags(){
+        if(!b.h)return;
+        bool wantWide=live&&(cfg.interactEnabled||cfg.mechEssence||cfg.mechExpedition||
+                             cfg.mechBreach||cfg.mechRitual||cfg.mechDelirium||
+                             cfg.mechAbyss||cfg.mechIncursion);
+        if(b.sdkHasOverlay)b.h->overlay.set_include_sleeping_entities(this,wantWide?1:0);
+        if(b.sdkHasEntityScanFlags)b.h->set_entity_scan_flags(this,wantWide?PSDK_SCAN_INCLUDE_SLEEPING:0u);
+    }
 
     void syncLogicConfig(){
         b.radius=cfg.radius;
@@ -527,7 +539,7 @@ struct Walker final : PluginV6 {
         input.releaseAll();
         armed=false;toggledOn=false;runningNow=false;second=false;progressAt=0;
         interactApproachId=0;interactApproachAt=0;interactStartAt=0;
-        expPlaceStage=0;expNextActAt=0;
+        expPlaceStage=0;expNextActAt=0;expApproachAt=0;
         clearSecondaryHistory();
         nextCastAt=nextSecondaryAt=nextMoveAt=nextInteractAt=0;
         holdReason=why;
@@ -538,14 +550,14 @@ struct Walker final : PluginV6 {
         runningNow=false;
         progressAt=0;
         interactApproachId=0;interactApproachAt=0;interactStartAt=0;
-        expPlaceStage=0;
+        expPlaceStage=0;expApproachAt=0;
         holdReason=why;
     }
 
     void reload(){
         input.releaseAll();
         b.reset();
-        expPlaceStage=0;expNextActAt=0;
+        expPlaceStage=0;expNextActAt=0;expApproachAt=0;
         clearSecondaryHistory();
         syncLogicConfig();
         b.targets.load(dir);
@@ -587,21 +599,24 @@ struct Walker final : PluginV6 {
         live=true;lastLogicTick=stamp=stampAt=nextDodgeAt=lastDodgeAt=0;
         nextCastAt=nextSecondaryAt=nextMoveAt=0;
         nextInteractAt=interactApproachAt=interactStartAt=0;interactApproachId=0;
-        expPlaceStage=0;expNextActAt=0;
+        expPlaceStage=0;expNextActAt=0;expApproachAt=0;
         clearSecondaryHistory();
         detachedFlag=0;stallCount=dodgeCount=interactCount=0;
         subscribeEvents();
         reload();
-        b.logInfo("Walker 2.9.1 enabled");
+        syncEntityScanFlags();
+        b.logInfo("Walker 2.9.2 enabled");
     }
 
     void OnDisable()override{
         input.releaseAll();
+        bool wasLive=live;
+        live=false;toggledOn=false;runningNow=false;
+        syncEntityScanFlags();
         unsubscribeEvents();
-        if(live)SaveSettings();
+        if(wasLive)SaveSettings();
         b.reset();
         free(b.route);b.route=nullptr;
-        live=false;toggledOn=false;runningNow=false;
     }
 
     ~Walker()override{OnDisable();}
@@ -947,9 +962,10 @@ struct Walker final : PluginV6 {
                 b.sdkHasRooms?"ON":"off",b.sdkHasGroundEffect?"ON":"off",
                 b.sdkHasActorAction?"ON":"off",b.sdkHasPathfinding?"ON":"off",
                 b.sdkHasHeightGrid?"ON":"off");
-            ImGui::Text("SDK Guards: HostAuto=%s (%s)  UiFind=%s  InfoWindow=%s",
+            ImGui::Text("SDK Guards: HostAuto=%s (%s)  UiFind=%s  InfoWindow=%s  WideScan=%s",
                 b.sdkHasHostAuto?"ON":"off",b.hostAutoActive?"ACTIVE":"idle",
-                b.sdkHasUiFind?"ON":"off",b.sdkHasInfoWindow?"ON":"off");
+                b.sdkHasUiFind?"ON":"off",b.sdkHasInfoWindow?"ON":"off",
+                (b.sdkHasOverlay||b.sdkHasEntityScanFlags)?"ON":"off");
             ImGui::Text("Rules: AltRadar=%d tiles  RoomRules=%d  |  AreaRooms=%d (%d boss)  Tiles=%d (%d boss)",
                 b.targets.count,b.targets.roomCount,b.roomsTotal,b.roomsMatched,b.tiles,b.matched);
             ImGui::Text("Player: grid=(%d,%d)  anim=%d  casting=%s  moving=%s  pathNodes=%d  barSkills=%d",
@@ -983,10 +999,11 @@ struct Walker final : PluginV6 {
                 ImGui::TextDisabled("Nearby Targetable / Icon Objects (<=55c):");
                 for(int i=0;i<b.nProbes;++i){
                     const auto& pr=b.probes[i];
-                    ImGui::Text("  %dc t=%d st=%d r=%d [%s%s%s] %s",
-                        pr.distCells,pr.type,pr.state,pr.rarity,
+                    ImGui::Text("  %dc t=%d sub=%d st=%d r=%d [%s%s%s] %s%s%s",
+                        pr.distCells,pr.type,pr.subtype,pr.state,pr.rarity,
                         pr.hasChest?"C":"",pr.hasIcon?"I":"",pr.hasTgt?"T":"",
-                        pr.pathTail[0]?pr.pathTail:"(no path)");
+                        pr.pathTail[0]?pr.pathTail:"(no path)",
+                        pr.iconTail[0]?"  icon=":"",pr.iconTail[0]?pr.iconTail:"");
                 }
             }
             endCard();
@@ -995,6 +1012,7 @@ struct Walker final : PluginV6 {
         if(changed){
             cfg.clamp();
             syncLogicConfig();
+            syncEntityScanFlags();
             SaveSettings();
         }
     }
@@ -1024,7 +1042,7 @@ struct Walker final : PluginV6 {
             toggledOn=false;
             input.releaseAll();
             b.reset();
-            expPlaceStage=0;expNextActAt=0;
+            expPlaceStage=0;expNextActAt=0;expApproachAt=0;
             clearSecondaryHistory();
             holdReason="Game detached";
             return;
@@ -1042,7 +1060,7 @@ struct Walker final : PluginV6 {
         if(b.inMap&&(b.areaDirty||b.zone!=b.snap.area_change_counter)){
             input.releaseAll();
             b.reset();
-            expPlaceStage=0;expNextActAt=0;
+            expPlaceStage=0;expNextActAt=0;expApproachAt=0;
             clearSecondaryHistory();
             progressAt=0;
             interactApproachId=0;interactApproachAt=0;interactStartAt=0;
@@ -1069,7 +1087,7 @@ struct Walker final : PluginV6 {
                     second=false;
                     progressAt=0;
                     interactApproachId=0;interactApproachAt=0;interactStartAt=0;
-                    expPlaceStage=0;
+                    expPlaceStage=0;expApproachAt=0;
                 }
             }
             prevRunDown=runDown;
@@ -1080,7 +1098,7 @@ struct Walker final : PluginV6 {
                 second=false;
                 progressAt=0;
                 interactApproachId=0;interactApproachAt=0;interactStartAt=0;
-                expPlaceStage=0;
+                expPlaceStage=0;expApproachAt=0;
                 input.releaseCast();
                 input.releaseMove();
             }
@@ -1108,7 +1126,7 @@ struct Walker final : PluginV6 {
 
         // Adaptive tick cadence: 24ms (~40Hz) while actively running, 100ms (~10Hz) when idle.
         U64 cadence=wantRun?24:100;
-        if(now-lastLogicTick>=cadence){
+        if(!lastLogicTick||(now>=lastLogicTick&&now-lastLogicTick>=cadence)){
             lastLogicTick=now;
             b.update(now,wantRun);
         }
@@ -1134,10 +1152,11 @@ struct Walker final : PluginV6 {
             pauseTick("Game window not focused");
             return;
         }
-        if(userInputBusy(bind,cfg.dodgeEnabled?cfg.dodgeKey:0,cfg.interactEnabled?cfg.interactKey:0,input.pulsedMouseBtn)){
+        bool recentSynthLmb=(input.lastMouseReleaseAt>0&&now>=input.lastMouseReleaseAt&&now-input.lastMouseReleaseAt<35);
+        if(userInputBusy(bind,cfg.dodgeEnabled?cfg.dodgeKey:0,cfg.interactEnabled?cfg.interactKey:0,input.pulsedMouseBtn,recentSynthLmb)){
             // If Pick My Loot (or the player) Left-Clicks while visible ground loot is nearby,
             // extend the Loot Yield window so Walker does not steal the mouse on the next frame!
-            if(cfg.lootYieldEnabled&&b.nearbyLootCount>0&&input.pulsedMouseBtn==0&&keyDown(0x01)){
+            if(cfg.lootYieldEnabled&&b.nearbyLootCount>0&&input.pulsedMouseBtn==0&&!recentSynthLmb&&keyDown(0x01)){
                 b.extendLootWindow(now);
             }
             pauseTick("User input / modifier held");
@@ -1174,7 +1193,7 @@ struct Walker final : PluginV6 {
         if(b.intent==1){
             progressAt=0;
             interactApproachId=0;interactApproachAt=0;interactStartAt=0;
-            expPlaceStage=0;
+            expPlaceStage=0;expApproachAt=0;
             b.trackAttackProgress(now);
             bool shouldEvadeOrKite=(b.inHazard||b.needKite||b.combatStrafe)&&b.hasKiteAim;
 
@@ -1257,14 +1276,14 @@ struct Walker final : PluginV6 {
             input.releaseMove();
             progressAt=0;
             interactApproachId=0;interactApproachAt=0;interactStartAt=0;
-            expPlaceStage=0;
+            expPlaceStage=0;expApproachAt=0;
             return;
         }
 
         // --- Priority 3a: World Interactables & Endgame Mechanics (Essence, Shrines, Chests/Supplies, Breach, Ritual, Delirium, Abyss, Incursion) ---
         if(b.intent==3){
             progressAt=0;
-            expPlaceStage=0;
+            expPlaceStage=0;expApproachAt=0;
 
             // Walk-over triggers (Delirium Mirror, Breach hand, Abyss crack): walk straight through them!
             if(isWalkOverKind(b.interactKind)){
@@ -1276,15 +1295,17 @@ struct Walker final : PluginV6 {
                     return;
                 }
             }else{
-                const int clickDistSq=Logic::kInteractClickDist*Logic::kInteractClickDist;
-                if(b.interactDistSq<=clickDistSq&&!b.interactNeedsRoute){
+                int attempts=b.interactAttempts(b.interactId,now);
+                int effClickDist=(attempts>=2)?10:Logic::kInteractClickDist;
+                const int clickDistSq=effClickDist*effClickDist;
+                if(b.interactHasDirectScreen&&b.interactDistSq<=clickDistSq&&!b.interactNeedsRoute){
                     interactApproachId=0;
                     interactApproachAt=0;
                     interactStartAt=0;
                     if(now>=nextInteractAt&&!input.pulsedKey&&!input.pulsedMouseBtn){
                         if(input.interactAt(b.snap,b.aimX,b.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
-                            b.recordInteractAttempt(b.interactId,now);
-                            nextInteractAt=now+350;
+                            b.recordInteractAttempt(b.interactId,now,b.interactHighValue);
+                            nextInteractAt=now+400;
                             ++interactCount;
                         }
                     }else{
@@ -1309,7 +1330,7 @@ struct Walker final : PluginV6 {
                 }
                 if(now-interactApproachAt>=2000||now-interactStartAt>=8000){
                     input.releaseMove();
-                    b.ignoreInteract(b.interactId,now,60000);
+                    b.ignoreInteract(b.interactId,now,b.interactHighValue?25000ULL:60000ULL);
                     interactApproachId=0;
                     interactApproachAt=0;
                     interactStartAt=0;
@@ -1341,6 +1362,13 @@ struct Walker final : PluginV6 {
                 // Place next planned explosive charge: walk within 40 cells if needed, then tap 'V' + Left Click.
                 if(b.expTargetDistSq>40*40){
                     expPlaceStage=0;
+                    if(!expApproachAt||dist(expAnchor,b.player)>6*6){expAnchor=b.player;expApproachAt=now;}
+                    else if(now-expApproachAt>=3000){
+                        input.releaseMove();
+                        b.expPlanPlaced++;
+                        expApproachAt=0;
+                        return;
+                    }
                     if(cfg.inputMode==MoveWasd){
                         input.walkWasd(ox,oy,b.aimX,b.aimY,now);
                         return;
@@ -1352,6 +1380,7 @@ struct Walker final : PluginV6 {
                     }
                     return;
                 }
+                expApproachAt=0;
                 input.releaseMove();
                 if(now<expNextActAt||input.pulsedKey||input.pulsedMouseBtn)return;
                 if(expPlaceStage==0){
@@ -1373,6 +1402,13 @@ struct Walker final : PluginV6 {
                 // All optimal charges placed: approach & Left Click the Detonator!
                 expPlaceStage=0;
                 if(b.expTargetDistSq>22*22){
+                    if(!expApproachAt||dist(expAnchor,b.player)>6*6){expAnchor=b.player;expApproachAt=now;}
+                    else if(now-expApproachAt>=3000){
+                        input.releaseMove();
+                        b.expDetonated=true;
+                        expApproachAt=0;
+                        return;
+                    }
                     if(cfg.inputMode==MoveWasd){
                         input.walkWasd(ox,oy,b.aimX,b.aimY,now);
                         return;
@@ -1384,6 +1420,7 @@ struct Walker final : PluginV6 {
                     }
                     return;
                 }
+                expApproachAt=0;
                 input.releaseMove();
                 if(now<expNextActAt||input.pulsedKey||input.pulsedMouseBtn)return;
                 if(input.interactAt(b.snap,b.aimX,b.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
@@ -1393,10 +1430,11 @@ struct Walker final : PluginV6 {
                 }
                 return;
             }
+            expApproachAt=0;
             input.releaseMove();
             return;
         }
-        expPlaceStage=0;
+        expPlaceStage=0;expApproachAt=0;
 
         // --- Priority 4: Walker Navigation, Exploration & Ground Effect Evasion ---
         if(b.intent==2){

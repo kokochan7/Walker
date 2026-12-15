@@ -1,5 +1,4 @@
->>> Running native_tests
-PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.9.1
+PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.9.2
 PASS Grid builds 2x2 coarse & visited grids
 PASS Long path uses 2x2 coarse A*
 PASS 2x2 coarse A* detours wall rapidly
@@ -47,7 +46,6 @@ PASS Walker.ini & Space hotkey persist cleanly across reload
 PASS OnDisable unsubscribes all EventsService listeners
 
 SUMMARY: 46 passed, 0 failed
->>> Running native_tests_210
 PASS Defaults: Toggle-to-run=ON, WASD=ON, Kiting=ON, GroundEffects=ON, DodgeRoll=ON
 PASS Detected SDK v6 GroundEffect tail capability
 PASS Starts in standby before toggle press
@@ -74,7 +72,6 @@ PASS Emergency Stop turns Toggle OFF, disarms, and releases all keys
 PASS Walker.ini persists toggleMode, kiteRange, dodgeKey, and dodgeCooldownMs
 
 SUMMARY: 24 passed, 0 failed
->>> Running native_tests_220
 PASS Hotkeys::label(Mouse 4) writes 'Mouse 4' into caller buffer (no gibberish)
 PASS Hotkeys::label(Mouse 5) writes 'Mouse 5' into caller buffer
 PASS Hotkeys::label(Middle) writes 'Middle' into caller buffer
@@ -106,7 +103,6 @@ PASS Walker.ini persists all 2.2.0 Auto-Interact settings cleanly
 PASS DrawSettings + DrawUI render cleanly with Mouse 4 binding & Auto-Interact card
 
 SUMMARY: 29 passed, 0 failed
->>> Running native_tests_230
 PASS Defaults: continuousCast=ON, kiteAlwaysStrafe=OFF (no unnecessary strafe), entangleLead=ON, showRanges=ON
 PASS Toggle-to-run enabled cleanly
 PASS Strict priority: Unique (dist 50) focused over Rare (40), Magic (25), and Normal (12)
@@ -126,8 +122,7 @@ PASS Walker.ini persists continuousCast, kiteAlwaysStrafe, entangleLead, and sho
 PASS DrawSettings renders cleanly with all 2.3.0 controls
 
 SUMMARY: 17 passed, 0 failed
->>> Running native_tests_240
-PASS PluginSDK_GetInfo version is 2.9.1
+PASS PluginSDK_GetInfo version is 2.9.2
 PASS Defaults: lootYieldEnabled=true, lootRange=40, lootWaitMs=650, interactRange=45
 PASS Toggle-to-run enabled cleanly
 PASS Rare Supplies deep inside unwalkable wagon is detected via clearInteractLine, snapped to walkable edge, and clicked
@@ -148,8 +143,7 @@ PASS Walker.ini persists lootYieldEnabled, lootRange, and lootWaitMs
 PASS DrawSettings and DrawUI render cleanly with LOOTING HUD state and Loot range ring
 
 SUMMARY: 19 passed, 0 failed
->>> Running native_tests_250
-PASS PluginSDK_GetInfo version is 2.9.1
+PASS PluginSDK_GetInfo version is 2.9.2
 PASS 2.5.0 defaults: kiteAlwaysStrafe=OFF, secondaryRareBossOnly=ON, interactScreenRare=ON, interactRange=45
 PASS Toggle-to-run enabled cleanly
 PASS No unnecessary strafing at safe range: stands steady while holding Entangle ('Q')
@@ -171,8 +165,7 @@ PASS Walker.ini persists secondaryRareBossOnly, interactScreenRare, interactRang
 PASS DrawSettings renders cleanly with all 2.5.0 controls
 
 SUMMARY: 20 passed, 0 failed
->>> Running native_tests_260
-PASS PluginSDK_GetInfo version is 2.9.1
+PASS PluginSDK_GetInfo version is 2.9.2
 PASS Skips monster with no Life component (no health bar)
 PASS Skips 1-HP dummy / decorative prop (hp_max <= 1)
 PASS Skips un-highlightable arena-wall guard (is_highlightable == 0)
@@ -186,8 +179,7 @@ PASS Zero-damage watchdog NEVER drops a Boss / Unique enemy
 PASS Watchdog keeps attacking Normal mob as long as its HP/ES is decreasing
 
 SUMMARY: 12 passed, 0 failed
->>> Running native_tests_270
-PASS PluginSDK_GetInfo version is 2.9.1
+PASS PluginSDK_GetInfo version is 2.9.2
 PASS Conquerors Supplies (UNIDENTIFIED + sleeping + USELESS + MinimapIcon) is detected and clicked
 PASS Conquerors Supplies (RENDERABLE + MilitarySuppliesCart path) is detected and clicked
 PASS On-screen MinimapIcon league resource at 75c (> 35c interactRange) is automatically approached
@@ -197,9 +189,8 @@ PASS Entities with TriggerableBlockage component are safely excluded
 PASS Diagnostics probe records nearby targetable/icon objects cleanly
 
 SUMMARY: 8 passed, 0 failed
->>> Running native_tests_280
-=== Walker 2.9.1 Native Tests (No Pots, Essence, Expedition, Endgame Mechanics, New Priority) ===
-  [PASS] PluginSDK_GetInfo version is 2.9.1
+=== Walker 2.9.2 Native Tests (No Pots, Essence, Expedition, Endgame Mechanics, New Priority) ===
+  [PASS] PluginSDK_GetInfo version is 2.9.2
   [PASS] PluginSDK_GetInfo description fits <= 200 bytes
   [PASS] All Pots, Urns, Barrels, Baskets, Crates, Jars, Bonepiles, Cairns, Sacks & Rubble are completely ignored
   [PASS] Imprisoned Essence Rare monster is detected as InteractEssence and clicked to release
@@ -221,12 +212,11 @@ SUMMARY: 8 passed, 0 failed
   [PASS] Priority 2: Looting (Pick My Loot) wins once Monster dies
   [PASS] Priority 3: Supplies interaction wins once Loot is picked up
   [PASS] Priority 4: Exploration runs once Combat, Loot & Interact are clear
-  [PASS] Walker.ini persists all 2.9.1 Endgame Mechanics & Expedition settings cleanly
-  [PASS] DrawSettings + DrawUI render cleanly with 2.9.1 Mechanics card and no Pots checkbox
-=== Walker 2.9.1 Tests: 24 passed, 0 failed ===
->>> Running native_tests_290
-=== Walker 2.9.1 Native Tests (7-Tier Optimal Priority Order) ===
-  [PASS] PluginSDK_GetInfo version is 2.9.1
+  [PASS] Walker.ini persists all 2.9.2 Endgame Mechanics & Expedition settings cleanly
+  [PASS] DrawSettings + DrawUI render cleanly with 2.9.2 Mechanics card and no Pots checkbox
+=== Walker 2.9.2 Tests: 24 passed, 0 failed ===
+=== Walker 2.9.2 Native Tests (7-Tier Optimal Priority Order) ===
+  [PASS] PluginSDK_GetInfo version is 2.9.2
   [PASS] PluginSDK_GetInfo description fits <= 200 bytes
   [PASS] Tier 1 (Immediate Combat <=38c) beats Shrine, Delirium, Loot, Straggler, Supplies & Mechanics
   [PASS] Tier 1 (Unique/Boss at 52c) stays Immediate Combat and beats Shrine & Loot
@@ -241,4 +231,25 @@ SUMMARY: 8 passed, 0 failed
   [PASS] Tier 6d (Expedition optimal placement) runs after other mechanics and before Exploration
   [PASS] Tier 7 (Exploration) runs once all higher tiers are complete
   [PASS] All Portals (MultiplexPortal, MapPortal, TownPortal, BossPortal, BreachPortal, TimePortal) are strictly disabled
-=== Walker 2.9.1 Tests: 15 passed, 0 failed ===
+=== Walker 2.9.2 Tests: 15 passed, 0 failed ===
+=== Walker 2.9.2 Native Tests (Vase Fix, Rare/Blue Supplies, Checkpoint Walk-Near, Optimizations) ===
+  [PASS] PluginSDK_GetInfo version is 2.9.2 and description <= 200 bytes
+  [PASS] OnEnable activates wide entity scan (set_include_sleeping_entities=1 & PSDK_SCAN_INCLUDE_SLEEPING)
+  [PASS] Vases (with/without MinimapIcon), Pots/Urns/Amphoras/Racks, and unknown/pathless white chests are NEVER clicked
+  [PASS] Magic (blue) & Rare (yellow) SupplyCrate/Sack/Depot/OutpostBarrel are all detected & clicked
+  [PASS] Sleeping/USELESS Magic (blue) non-Chest Targetable Supplies entity detected & clicked
+  [PASS] Reads ModsAbi::rarity when EntityInfoAbi::rarity is 0 (Rare Supplies detected)
+  [PASS] MinimapIconAbi dat_row_addr ConquerorsSupplies detected even with opaque path
+  [PASS] Off-center Supplies inside 10x10 unwalkable wagon ray-exits on player side without blocking
+  [PASS] Solid dungeon wall between player and Supplies still blocks direct click
+  [PASS] Off-screen-edge Supplies marks interactHasDirectScreen=false (walks closer instead of clicking clamped edge)
+  [PASS] High-value Supplies is NOT blacklisted after 2 clicks (allows walk-closer retry up to 6 clicks)
+  [PASS] After 2 failed clicks at 17c, tick() walks closer (<=10c) instead of clicking in place
+  [PASS] All Checkpoints (boss, regular, pathless+icon) are NEVER interact targets and recorded for aim deflection
+  [PASS] Boss Checkpoint navigation stops cleanly within 20c ('Near checkpoint') without clicking
+  [PASS] Click-to-Move aim deflects >=60px away from Checkpoint screen position
+  [PASS] Grid::buildVisited pre-marks completely unwalkable void chunks as visited=3
+  [PASS] Expedition dynamically replans when additional markers load while expPlanPlaced==0
+  [PASS] Diagnostics probes sorted closest-first with subtype & iconTail
+  [PASS] OnDisable clears set_include_sleeping_entities=0 & set_entity_scan_flags=0
+=== Walker 2.9.2 Tests: 19 passed, 0 failed ===
