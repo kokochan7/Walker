@@ -171,6 +171,7 @@ static void drawWorldMarker(ImGuiContext* g,const Logic& b){
                     (b.aimTier==2)?IM_COL32(130,175,255,255):IM_COL32(240,215,185,255);
     ImU32 col=b.intent==1?combatCol:
               b.intent==3?IM_COL32(255,215,90,255):
+              b.intent==5?IM_COL32(255,155,65,255):
               b.inHazard?IM_COL32(255,100,90,255):IM_COL32(98,231,203,255);
     if(!marker(g,b.aimX,b.aimY,col)&&dl){
         dl->AddRectFilled({b.aimX-13,b.aimY-1},{b.aimX-5,b.aimY+1},col);
@@ -178,11 +179,12 @@ static void drawWorldMarker(ImGuiContext* g,const Logic& b){
         dl->AddRectFilled({b.aimX-1,b.aimY-13},{b.aimX+1,b.aimY-5},col);
         dl->AddRectFilled({b.aimX-1,b.aimY+5},{b.aimX+1,b.aimY+13},col);
     }
-    if(b.intent==3&&dl){
+    if((b.intent==3||b.intent==5)&&dl){
         const float r=10.f;
         dl->AddQuad({b.aimX,b.aimY-r},{b.aimX+r,b.aimY},{b.aimX,b.aimY+r},{b.aimX-r,b.aimY},col,1.8f);
         if(b.hasPlayerScreen){
-            dl->AddLine({b.playerScreenX,b.playerScreenY},{b.aimX,b.aimY},IM_COL32(255,215,90,130),1.5f);
+            dl->AddLine({b.playerScreenX,b.playerScreenY},{b.aimX,b.aimY},
+                b.intent==5?IM_COL32(255,155,65,140):IM_COL32(255,215,90,130),1.5f);
         }
     }else if(b.intent==2&&b.hasPlayerScreen&&dl){
         dl->AddLine({b.playerScreenX,b.playerScreenY},{b.aimX,b.aimY},IM_COL32(98,231,203,115),1.5f);
@@ -225,6 +227,7 @@ static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool ar
         ImVec4 pillCol=!armed?ImVec4(0.95f,0.35f,0.35f,1.f):
                         recentlyDodged?ImVec4(0.98f,0.85f,0.30f,1.f):
                         (running&&b.intent==4)?ImVec4(0.32f,0.96f,0.88f,1.f):
+                        (running&&b.intent==5)?ImVec4(1.0f,0.62f,0.28f,1.f):
                         (running&&b.intent==3)?ImVec4(1.0f,0.84f,0.35f,1.f):
                         running?ImVec4(0.32f,0.94f,0.55f,1.f):
                         holdReason?ImVec4(0.95f,0.72f,0.25f,1.f):
@@ -232,6 +235,7 @@ static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool ar
         const char* stateText=!armed?"DISARMED":
                                recentlyDodged?"DODGE ROLL":
                                running?(b.intent==4?"LOOTING":
+                                        b.intent==5?"EXPEDITION":
                                         b.intent==3?"INTERACTING":
                                         b.intent==1?(b.needKite||b.inHazard||b.combatStrafe?"KITING":"COMBAT"):
                                         b.intent==2?(b.inHazard?"EVADING":"WALKING"):"ACTIVE"):

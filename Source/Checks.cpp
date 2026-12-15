@@ -147,7 +147,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"2.7.0"),"DLL metadata 2.7.0");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"2.8.0"),"DLL metadata 2.8.0");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

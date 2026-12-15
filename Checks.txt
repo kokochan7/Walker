@@ -1,7 +1,5 @@
-PASS shared Universal CRT heap imports (api-ms-win-crt-heap-l1-1-0.dll) and no legacy msvcrt dependency
-PASS Windows x64 COFF DLL exports (CreatePlugin, DestroyPlugin, PluginSDK_AttachHost, PluginSDK_BindImGui, PluginSDK_GetInfo)
-PASS Windows x64 Checks.cpp compilation clean
-PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.7.0
+>>> Running native_tests
+PASS PluginSDK_GetInfo v6 / ImGui 19300 / Walker 2.8.0
 PASS Grid builds 2x2 coarse & visited grids
 PASS Long path uses 2x2 coarse A*
 PASS 2x2 coarse A* detours wall rapidly
@@ -49,7 +47,7 @@ PASS Walker.ini & Space hotkey persist cleanly across reload
 PASS OnDisable unsubscribes all EventsService listeners
 
 SUMMARY: 46 passed, 0 failed
-
+>>> Running native_tests_210
 PASS Defaults: Toggle-to-run=ON, WASD=ON, Kiting=ON, GroundEffects=ON, DodgeRoll=ON
 PASS Detected SDK v6 GroundEffect tail capability
 PASS Starts in standby before toggle press
@@ -76,7 +74,7 @@ PASS Emergency Stop turns Toggle OFF, disarms, and releases all keys
 PASS Walker.ini persists toggleMode, kiteRange, dodgeKey, and dodgeCooldownMs
 
 SUMMARY: 24 passed, 0 failed
-
+>>> Running native_tests_220
 PASS Hotkeys::label(Mouse 4) writes 'Mouse 4' into caller buffer (no gibberish)
 PASS Hotkeys::label(Mouse 5) writes 'Mouse 5' into caller buffer
 PASS Hotkeys::label(Middle) writes 'Middle' into caller buffer
@@ -95,8 +93,7 @@ PASS Timed release sends MOUSEEVENTF_LEFTUP cleanly
 PASS Opened chest (read_chest is_opened) is skipped
 PASS Shrine prioritized over nearby Effigy and Pot
 PASS Used shrine skipped; falls through to Effigy (InteractSpecial)
-PASS Activated Effigy skipped; falls through to Pot (InteractPot)
-PASS Disabling interactPots skips Pots/Urns
+PASS Activated Effigy skipped; Pots/Urns/Breakables are always ignored in 2.8.0
 PASS Safely excludes Area Transitions, NPCs, Items, Portals, Waypoints, and untargetable objects
 PASS Skips interactable sitting inside a damaging Ground Effect
 PASS Walks with WASD (D) to approach Supplies 25 cells away before clicking
@@ -108,8 +105,8 @@ PASS Custom keyboard interactKey 'F' sends INPUT_KEYBOARD with hardware scancode
 PASS Walker.ini persists all 2.2.0 Auto-Interact settings cleanly
 PASS DrawSettings + DrawUI render cleanly with Mouse 4 binding & Auto-Interact card
 
-SUMMARY: 30 passed, 0 failed
-
+SUMMARY: 29 passed, 0 failed
+>>> Running native_tests_230
 PASS Defaults: continuousCast=ON, kiteAlwaysStrafe=OFF (no unnecessary strafe), entangleLead=ON, showRanges=ON
 PASS Toggle-to-run enabled cleanly
 PASS Strict priority: Unique (dist 50) focused over Rare (40), Magic (25), and Normal (12)
@@ -129,19 +126,19 @@ PASS Walker.ini persists continuousCast, kiteAlwaysStrafe, entangleLead, and sho
 PASS DrawSettings renders cleanly with all 2.3.0 controls
 
 SUMMARY: 17 passed, 0 failed
-
-PASS PluginSDK_GetInfo version is 2.7.0
+>>> Running native_tests_240
+PASS PluginSDK_GetInfo version is 2.8.0
 PASS Defaults: lootYieldEnabled=true, lootRange=40, lootWaitMs=650, interactRange=45
 PASS Toggle-to-run enabled cleanly
 PASS Rare Supplies deep inside unwalkable wagon is detected via clearInteractLine, snapped to walkable edge, and clicked
 PASS Rare Supplies >22c away approaches walkable floor edge with WASD before clicking
 PASS Solid dungeon wall between player and Rare Supplies still blocks interaction
-PASS Setup: combat holds cast key before loot appears
-PASS Priority 1 (Looting) overrides Interact & Combat and releases WASD + held cast key
+PASS Priority 1 (Combat) beats Looting & Rare Supplies while monster is alive
+PASS Priority 2 (Looting) overrides Interact after combat and releases WASD + held cast key
 PASS Item pickup by Pick My Loot increments lootPickedCount and extends loot yield window
 PASS External Left Click while loot is nearby extends Pick My Loot yield window
-PASS After lootWaitMs expiry, untouched item is marked seen and Priority 2 (Rare Supplies) beats Combat
-PASS Hidden loot-filter item never pauses Walker; opened chest falls through to Priority 3a (Combat)
+PASS After lootWaitMs expiry, untouched item is marked seen and Priority 3 (Rare Supplies) runs
+PASS Hidden loot-filter item never pauses Walker; opened chest falls through cleanly
 PASS Safety guard steps out of lethal Ground Effect even when unseen loot is nearby
 PASS NavAuto Priority 1: Explore (GoalFrontier) chosen before distant Monsters and Boss room
 PASS NavAuto Priority 2: Monsters (GoalMonster) chosen after map is explored and before Boss room
@@ -151,8 +148,8 @@ PASS Walker.ini persists lootYieldEnabled, lootRange, and lootWaitMs
 PASS DrawSettings and DrawUI render cleanly with LOOTING HUD state and Loot range ring
 
 SUMMARY: 19 passed, 0 failed
-
-PASS PluginSDK_GetInfo version is 2.7.0
+>>> Running native_tests_250
+PASS PluginSDK_GetInfo version is 2.8.0
 PASS 2.5.0 defaults: kiteAlwaysStrafe=OFF, secondaryRareBossOnly=ON, interactScreenRare=ON, interactRange=45
 PASS Toggle-to-run enabled cleanly
 PASS No unnecessary strafing at safe range: stands steady while holding Entangle ('Q')
@@ -174,8 +171,8 @@ PASS Walker.ini persists secondaryRareBossOnly, interactScreenRare, interactRang
 PASS DrawSettings renders cleanly with all 2.5.0 controls
 
 SUMMARY: 20 passed, 0 failed
-
-PASS PluginSDK_GetInfo version is 2.7.0
+>>> Running native_tests_260
+PASS PluginSDK_GetInfo version is 2.8.0
 PASS Skips monster with no Life component (no health bar)
 PASS Skips 1-HP dummy / decorative prop (hp_max <= 1)
 PASS Skips un-highlightable arena-wall guard (is_highlightable == 0)
@@ -189,8 +186,8 @@ PASS Zero-damage watchdog NEVER drops a Boss / Unique enemy
 PASS Watchdog keeps attacking Normal mob as long as its HP/ES is decreasing
 
 SUMMARY: 12 passed, 0 failed
-
-PASS PluginSDK_GetInfo version is 2.7.0
+>>> Running native_tests_270
+PASS PluginSDK_GetInfo version is 2.8.0
 PASS Conquerors Supplies (UNIDENTIFIED + sleeping + USELESS + MinimapIcon) is detected and clicked
 PASS Conquerors Supplies (RENDERABLE + MilitarySuppliesCart path) is detected and clicked
 PASS On-screen MinimapIcon league resource at 75c (> 35c interactRange) is automatically approached
@@ -200,4 +197,30 @@ PASS Entities with TriggerableBlockage component are safely excluded
 PASS Diagnostics probe records nearby targetable/icon objects cleanly
 
 SUMMARY: 8 passed, 0 failed
-
+>>> Running native_tests_280
+=== Walker 2.8.0 Native Tests (No Pots, Essence, Expedition, Endgame Mechanics, New Priority) ===
+  [PASS] PluginSDK_GetInfo version is 2.8.0
+  [PASS] PluginSDK_GetInfo description fits <= 200 bytes
+  [PASS] All Pots, Urns, Barrels, Baskets, Crates, Jars, Bonepiles, Cairns, Sacks & Rubble are completely ignored
+  [PASS] Imprisoned Essence Rare monster is detected as InteractEssence and clicked to release
+  [PASS] Once Essence crystal breaks, released Rare monster is immediately focused by Priority 1 Combat
+  [PASS] Standalone Essence Monolith prop is detected as InteractEssence
+  [PASS] Expedition solver skips Immune remnant, plans 2 optimal spots, and presses 'V' for charge 1
+  [PASS] Expedition Left-Clicks optimal spot #1 and advances expPlanPlaced to 1
+  [PASS] Expedition places charge #2 at optimal spot #2
+  [PASS] After placing all charges, Expedition clicks Detonator and marks expDetonated=true
+  [PASS] Breach starter detected as InteractWalkOver and Walker walks onto it
+  [PASS] Breach Clasped Hand detected as InteractChest
+  [PASS] Ritual Altar detected as InteractMechanic
+  [PASS] Disabling mechRitual skips Ritual Altar
+  [PASS] Delirium Mirror detected as InteractWalkOver
+  [PASS] Abyss crack detected as InteractWalkOver
+  [PASS] Abyssal Trove detected as InteractChest
+  [PASS] Incursion / Vaal Temple device detected as InteractMechanic
+  [PASS] Priority 1: Nearby Monster wins over Loot & Supplies
+  [PASS] Priority 2: Looting (Pick My Loot) wins once Monster dies
+  [PASS] Priority 3: Supplies interaction wins once Loot is picked up
+  [PASS] Priority 4: Exploration runs once Combat, Loot & Interact are clear
+  [PASS] Walker.ini persists all 2.8.0 Endgame Mechanics & Expedition settings cleanly
+  [PASS] DrawSettings + DrawUI render cleanly with 2.8.0 Mechanics card and no Pots checkbox
+=== Walker 2.8.0 Tests: 24 passed, 0 failed ===

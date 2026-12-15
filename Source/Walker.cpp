@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.7.0";
+static constexpr char version[]="2.8.0";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -330,6 +330,20 @@ struct InputDriver {
         return true;
     }
 
+    // Tap a standalone keyboard hotkey (e.g. Expedition explosive key 'V') without moving cursor.
+    bool tapKey(int key,int holdMs,U64 now){
+        if(key<=0)return false;
+        releaseCast();
+        releaseMove();
+        if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
+        if(pulsedMouseBtn){sendMouseLeft(true);pulsedMouseBtn=0;pulseReleaseAt=0;}
+        if(!sendKeyEvent(key,false))return false;
+        pulsedKey=key;
+        pulseReleaseAt=now+(U64)high(20,holdMs);
+        ++sentCount;
+        return true;
+    }
+
     // Directional Dodge Roll:
     // - WASD mode: sets W/A/S/D toward safe escape direction, then taps dodgeKey (e.g. Space).
     // - Click-to-Move mode: moves cursor to safe escape point, then taps dodgeKey.
@@ -428,7 +442,7 @@ struct Walker final : PluginV6 {
     uint64_t detachEventTok=0;
     volatile int detachedFlag=0;
 
-    // capture: 0=none, 1=run key, 2=emergency stop, 3=dodge roll key, 4=interact key
+    // capture: 0=none, 1=run key, 2=emergency stop, 3=dodge roll key, 4=interact key, 5=expedition key
     int capture=0;
     const char* note=nullptr;
     const char* holdReason=nullptr;
@@ -438,6 +452,8 @@ struct Walker final : PluginV6 {
     bool second=false,live=false,runningNow=false;
     U64 nextCastAt=0,nextSecondaryAt=0,nextMoveAt=0,nextDodgeAt=0,lastDodgeAt=0;
     U64 nextInteractAt=0,interactApproachAt=0,interactStartAt=0;
+    int expPlaceStage=0;
+    U64 expNextActAt=0;
     U64 lastLogicTick=0,progressAt=0,stamp=0,stampAt=0,settingsUntil=0;
     Cell anchor{},interactAnchor{};
     unsigned interactApproachId=0;
@@ -496,14 +512,22 @@ struct Walker final : PluginV6 {
         b.interactScreenRare=cfg.interactScreenRare;
         b.interactShrines=cfg.interactShrines;
         b.interactChests=cfg.interactChests;
-        b.interactPots=cfg.interactPots;
         b.interactSpecial=cfg.interactSpecial;
+        b.mechEssence=cfg.mechEssence;
+        b.mechExpedition=cfg.mechExpedition;
+        b.expeditionCharges=cfg.expeditionCharges;
+        b.mechBreach=cfg.mechBreach;
+        b.mechRitual=cfg.mechRitual;
+        b.mechDelirium=cfg.mechDelirium;
+        b.mechAbyss=cfg.mechAbyss;
+        b.mechIncursion=cfg.mechIncursion;
     }
 
     void disarm(const char* why=nullptr){
         input.releaseAll();
         armed=false;toggledOn=false;runningNow=false;second=false;progressAt=0;
         interactApproachId=0;interactApproachAt=0;interactStartAt=0;
+        expPlaceStage=0;expNextActAt=0;
         clearSecondaryHistory();
         nextCastAt=nextSecondaryAt=nextMoveAt=nextInteractAt=0;
         holdReason=why;
@@ -514,12 +538,14 @@ struct Walker final : PluginV6 {
         runningNow=false;
         progressAt=0;
         interactApproachId=0;interactApproachAt=0;interactStartAt=0;
+        expPlaceStage=0;
         holdReason=why;
     }
 
     void reload(){
         input.releaseAll();
         b.reset();
+        expPlaceStage=0;expNextActAt=0;
         clearSecondaryHistory();
         syncLogicConfig();
         b.targets.load(dir);
@@ -561,11 +587,12 @@ struct Walker final : PluginV6 {
         live=true;lastLogicTick=stamp=stampAt=nextDodgeAt=lastDodgeAt=0;
         nextCastAt=nextSecondaryAt=nextMoveAt=0;
         nextInteractAt=interactApproachAt=interactStartAt=0;interactApproachId=0;
+        expPlaceStage=0;expNextActAt=0;
         clearSecondaryHistory();
         detachedFlag=0;stallCount=dodgeCount=interactCount=0;
         subscribeEvents();
         reload();
-        b.logInfo("Walker 2.7.0 enabled");
+        b.logInfo("Walker 2.8.0 enabled");
     }
 
     void OnDisable()override{
@@ -613,8 +640,17 @@ struct Walker final : PluginV6 {
             int k=Hotkeys::pressed();
             if(k){
                 if(k>0){
-                    if((capture==3||capture==4)&&k>=4&&k<=6){
-                        note="Use a keyboard key for Dodge/Interact (Mouse 3-5 are for Run/Stop).";
+                    if((capture==3||capture==4||capture==5)&&k>=4&&k<=6){
+                        note="Use a keyboard key for Dodge/Interact/Expedition (Mouse 3-5 are for Run/Stop).";
+                    }else if(capture==5){
+                        bool wasdConflict=(cfg.inputMode==MoveWasd)&&(k=='W'||k=='A'||k=='S'||k=='D');
+                        if(wasdConflict||k==bind.run||k==bind.halt){
+                            note="Expedition key conflicts with W/A/S/D or Run/Stop. Choose another.";
+                        }else{
+                            cfg.expeditionKey=k;
+                            SaveSettings();
+                            note="Expedition explosive key updated and saved.";
+                        }
                     }else{
                         Hotkeys oldBind=bind;
                         int oldDodge=cfg.dodgeKey;
@@ -653,8 +689,8 @@ struct Walker final : PluginV6 {
         ImGui::SameLine();ImGui::TextUnformatted(capture==3?"Press key...":Hotkeys::label(cfg.dodgeKey,dkey));
 
         if(ImGui::Button("Reset hotkeys###btnResetHk")){
-            input.releaseAll();toggledOn=false;capture=0;bind=Hotkeys{};cfg.dodgeKey=0x20;cfg.interactKey=0;SaveSettings();
-            note="Defaults restored (Run: F8, Stop: F10, Dodge: Space, Interact: Left Click).";
+            input.releaseAll();toggledOn=false;capture=0;bind=Hotkeys{};cfg.dodgeKey=0x20;cfg.interactKey=0;cfg.expeditionKey='V';SaveSettings();
+            note="Defaults restored (Run: F8, Stop: F10, Dodge: Space, Interact: Left Click, Exp: V).";
         }
         ImGui::SameLine();
         if(ImGui::Button("Save settings###btnSave")){
@@ -719,10 +755,10 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Combat & Skills Card ---
+        // --- Priority 1: Combat & Skills Card ---
         bool changed=false;
         beginCard("##walkerCombat");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Combat & Skills");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 1: Combat & Skills");
         ImGui::Separator();
         const char* keys="A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0";
         const char* optKeys="Off\0A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0";
@@ -776,11 +812,11 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Priority 1: Looting (Pick My Loot) Card ---
+        // --- Priority 2: Looting (Pick My Loot) Card ---
         beginCard("##walkerLoot");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 1: Looting (Pick My Loot)");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 2: Looting (Pick My Loot)");
         ImGui::Separator();
-        changed|=ImGui::Checkbox("Yield highest priority to Pick My Loot / auto-looting###lootYield",&cfg.lootYieldEnabled);
+        changed|=ImGui::Checkbox("Yield to Pick My Loot after nearby monsters are cleared###lootYield",&cfg.lootYieldEnabled);
         if(cfg.lootYieldEnabled){
             changed|=ImGui::SliderInt("Loot detection range###lootRange",&cfg.lootRange,15,80,"%d cells");
             changed|=ImGui::SliderInt("Loot pickup wait window###lootWait",&cfg.lootWaitMs,200,2500,"%d ms");
@@ -789,9 +825,9 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Priority 2: Auto-Interact Card (Chests, Rare Supplies, Shrines, Pots, Effigies) ---
+        // --- Priority 3: Auto-Interact Card (Chests, Supplies, Shrines, Effigies) ---
         beginCard("##walkerInteract");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 2: Auto-Interact (Chests, Supplies, Shrines, Pots, Effigies)");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 3: Auto-Interact (Chests, Supplies, Shrines, Effigies)");
         ImGui::Separator();
         changed|=ImGui::Checkbox("Auto-interact with nearby objects when in range###interactOn",&cfg.interactEnabled);
         if(cfg.interactEnabled){
@@ -800,9 +836,8 @@ struct Walker final : PluginV6 {
             changed|=ImGui::Checkbox("Shrines###intShrine",&cfg.interactShrines);
             ImGui::SameLine(0.f,16.f);
             changed|=ImGui::Checkbox("Chests, Strongboxes & Supplies###intChest",&cfg.interactChests);
-            changed|=ImGui::Checkbox("Pots, Urns & Breakables###intPot",&cfg.interactPots);
             ImGui::SameLine(0.f,16.f);
-            changed|=ImGui::Checkbox("Effigies, Altars & Wisps###intSpec",&cfg.interactSpecial);
+            changed|=ImGui::Checkbox("Effigies & Wisps###intSpec",&cfg.interactSpecial);
             char ikey[16]={};
             if(ImGui::Button("Interact action###btnInteract")){
                 input.releaseAll();toggledOn=false;capture=4;note=nullptr;
@@ -820,9 +855,34 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Priority 3: Navigation & Pathfinding Card ---
+        // --- Priority 3: Endgame Mechanics Card ---
+        beginCard("##walkerMechanics");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 3: Endgame Mechanics");
+        ImGui::Separator();
+        changed|=ImGui::Checkbox("Essences (click monoliths & imprisoned rares)###mechEss",&cfg.mechEssence);
+        changed|=ImGui::Checkbox("Expedition (auto-place optimal charges & detonate)###mechExp",&cfg.mechExpedition);
+        if(cfg.mechExpedition){
+            changed|=ImGui::SliderInt("Expedition charges###expCharges",&cfg.expeditionCharges,1,10,"%d charges");
+            char ekey[16]={};
+            if(ImGui::Button("Expedition explosive key###btnExpKey")){
+                input.releaseAll();toggledOn=false;capture=5;note=nullptr;
+            }
+            ImGui::SameLine();
+            ImGui::TextUnformatted(capture==5?"Press key...":Hotkeys::label(cfg.expeditionKey,ekey));
+        }
+        changed|=ImGui::Checkbox("Breach (trigger hand & open Clasped Hands)###mechBreach",&cfg.mechBreach);
+        ImGui::SameLine(0.f,16.f);
+        changed|=ImGui::Checkbox("Ritual (activate Altars)###mechRitual",&cfg.mechRitual);
+        changed|=ImGui::Checkbox("Delirium (walk through Mirrors)###mechDelirium",&cfg.mechDelirium);
+        ImGui::SameLine(0.f,16.f);
+        changed|=ImGui::Checkbox("Abyss (trigger cracks & Troves)###mechAbyss",&cfg.mechAbyss);
+        changed|=ImGui::Checkbox("Incursion / Vaal Temple devices###mechIncursion",&cfg.mechIncursion);
+        endCard();
+        ImGui::Spacing();
+
+        // --- Priority 4: Navigation & Pathfinding Card ---
         beginCard("##walkerNav");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 3: Navigation & Pathfinding");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Priority 4: Navigation & Exploration");
         ImGui::Separator();
         int actMode=cfg.toggleMode?0:1;
         if(ImGui::Combo("Run activation###actMode",&actMode,"Toggle to run (press once)\0Hold to run\0")){
@@ -875,9 +935,10 @@ struct Walker final : PluginV6 {
                 cfg.inputMode==MoveWasd?"WASD":"Click-to-Move",
                 input.heldWasdMask?InputDriver::wasdLabel(input.heldWasdMask):"-",
                 castCh,input.sentCount,dodgeCount,interactCount,stallCount);
-            ImGui::Text("Priority: loot=%d (picked=%u, yield=%s)  nearbyInt=%d  focus=%s  bossLock=%s  densePack=%d",
+            ImGui::Text("Priority: focus=%s  loot=%d (picked=%u, yield=%s)  nearbyInt=%d  exp=%d/%d  bossLock=%s  densePack=%d",
+                b.intent==1?tierTxt:"-",
                 b.nearbyLootCount,b.lootPickedCount,b.lootWaitActive?"YES":"no",
-                b.nInteract,b.intent==1?tierTxt:"-",b.bossCheckpointReached?"YES":"no",b.densePackCount);
+                b.nInteract,b.expPlanPlaced,b.expPlanCount,b.bossCheckpointReached?"YES":"no",b.densePackCount);
             ImGui::Text("Evasion: hazards=%d (inHazard=%s)  kite=%s  threat=%s  burst=%d%%",
                 b.nHazard,b.inHazard?"YES":"no",
                 b.needKite?"RETREAT":(b.combatStrafe?"STRAFE":"no"),
@@ -963,6 +1024,7 @@ struct Walker final : PluginV6 {
             toggledOn=false;
             input.releaseAll();
             b.reset();
+            expPlaceStage=0;expNextActAt=0;
             clearSecondaryHistory();
             holdReason="Game detached";
             return;
@@ -980,6 +1042,7 @@ struct Walker final : PluginV6 {
         if(b.inMap&&(b.areaDirty||b.zone!=b.snap.area_change_counter)){
             input.releaseAll();
             b.reset();
+            expPlaceStage=0;expNextActAt=0;
             clearSecondaryHistory();
             progressAt=0;
             interactApproachId=0;interactApproachAt=0;interactStartAt=0;
@@ -1006,6 +1069,7 @@ struct Walker final : PluginV6 {
                     second=false;
                     progressAt=0;
                     interactApproachId=0;interactApproachAt=0;interactStartAt=0;
+                    expPlaceStage=0;
                 }
             }
             prevRunDown=runDown;
@@ -1016,6 +1080,7 @@ struct Walker final : PluginV6 {
                 second=false;
                 progressAt=0;
                 interactApproachId=0;interactApproachAt=0;interactStartAt=0;
+                expPlaceStage=0;
                 input.releaseCast();
                 input.releaseMove();
             }
@@ -1105,79 +1170,11 @@ struct Walker final : PluginV6 {
             }
         }
 
-        // --- Priority 1: Looting (Pick My Loot) — hands off mouse & keyboard completely! ---
-        if(b.intent==4){
-            input.releaseCast();
-            input.releaseMove();
-            progressAt=0;
-            interactApproachId=0;interactApproachAt=0;interactStartAt=0;
-            return;
-        }
-
-        // --- Priority 2: World Interactables (Chests, Rare Supplies, Shrines, Effigies, Pots) ---
-        if(b.intent==3){
-            input.releaseCast();
-            progressAt=0;
-            const int clickDistSq=Logic::kInteractClickDist*Logic::kInteractClickDist;
-            if(b.interactDistSq<=clickDistSq&&!b.interactNeedsRoute){
-                interactApproachId=0;
-                interactApproachAt=0;
-                interactStartAt=0;
-                if(now>=nextInteractAt&&!input.pulsedKey&&!input.pulsedMouseBtn){
-                    if(input.interactAt(b.snap,b.aimX,b.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
-                        b.recordInteractAttempt(b.interactId,now);
-                        nextInteractAt=now+350;
-                        ++interactCount;
-                    }
-                }else{
-                    input.releaseMove();
-                }
-                return;
-            }
-
-            // Progress-aware approach toward walkable edge / A* route waypoint:
-            // allows walking across the screen (up to 150c) to open a Rare Chest/Supplies while
-            // still blacklisting in 2.0s if stuck with no movement progress (or >8s total).
-            if(interactApproachId!=b.interactId){
-                interactApproachId=b.interactId;
-                interactAnchor=b.player;
-                interactApproachAt=now;
-                interactStartAt=now;
-            }else{
-                if(dist(interactAnchor,b.player)>6*6){
-                    interactAnchor=b.player;
-                    interactApproachAt=now;
-                }
-                if(now-interactApproachAt>=2000||now-interactStartAt>=8000){
-                    input.releaseMove();
-                    b.ignoreInteract(b.interactId,now,60000);
-                    interactApproachId=0;
-                    interactApproachAt=0;
-                    interactStartAt=0;
-                    return;
-                }
-            }
-
-            float moveX=b.hasInteractApproachScreen?b.interactApproachX:b.aimX;
-            float moveY=b.hasInteractApproachScreen?b.interactApproachY:b.aimY;
-            if(cfg.inputMode==MoveWasd){
-                input.walkWasd(ox,oy,moveX,moveY,now);
-                return;
-            }
-            int moveKey='A'+cfg.move;
-            if(!cfg.holdToMove&&now<nextMoveAt)return;
-            if(input.walkTo(b.snap,moveX,moveY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
-                if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
-            }
-            return;
-        }
-        interactApproachId=0;
-        interactApproachAt=0;
-        interactStartAt=0;
-
-        // --- Priority 3a: Walker Combat (Simultaneous Move & Cast, Entangle + Rare/Boss Thrashing Vines) ---
+        // --- Priority 1: Walker Combat (Attack nearby Monsters first, Entangle + Rare/Boss Thrashing Vines) ---
         if(b.intent==1){
             progressAt=0;
+            interactApproachId=0;interactApproachAt=0;interactStartAt=0;
+            expPlaceStage=0;
             b.trackAttackProgress(now);
             bool shouldEvadeOrKite=(b.inHazard||b.needKite||b.combatStrafe)&&b.hasKiteAim;
 
@@ -1255,7 +1252,153 @@ struct Walker final : PluginV6 {
         input.releaseCast();
         b.watchTargetId=0;
 
-        // --- Priority 3b: Walker Navigation & Ground Effect Evasion ---
+        // --- Priority 2: Looting (Pick My Loot) — hands off mouse & keyboard completely! ---
+        if(b.intent==4){
+            input.releaseMove();
+            progressAt=0;
+            interactApproachId=0;interactApproachAt=0;interactStartAt=0;
+            expPlaceStage=0;
+            return;
+        }
+
+        // --- Priority 3a: World Interactables & Endgame Mechanics (Essence, Shrines, Chests/Supplies, Breach, Ritual, Delirium, Abyss, Incursion) ---
+        if(b.intent==3){
+            progressAt=0;
+            expPlaceStage=0;
+
+            // Walk-over triggers (Breach hand, Delirium Mirror, Abyss crack): walk straight through them!
+            if(b.interactKind==InteractWalkOver){
+                if(b.interactDistSq<=10*10){
+                    input.releaseMove();
+                    b.ignoreInteract(b.interactId,now,15000);
+                    interactApproachId=0;interactApproachAt=0;interactStartAt=0;
+                    ++interactCount;
+                    return;
+                }
+            }else{
+                const int clickDistSq=Logic::kInteractClickDist*Logic::kInteractClickDist;
+                if(b.interactDistSq<=clickDistSq&&!b.interactNeedsRoute){
+                    interactApproachId=0;
+                    interactApproachAt=0;
+                    interactStartAt=0;
+                    if(now>=nextInteractAt&&!input.pulsedKey&&!input.pulsedMouseBtn){
+                        if(input.interactAt(b.snap,b.aimX,b.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
+                            b.recordInteractAttempt(b.interactId,now);
+                            nextInteractAt=now+350;
+                            ++interactCount;
+                        }
+                    }else{
+                        input.releaseMove();
+                    }
+                    return;
+                }
+            }
+
+            // Progress-aware approach toward walkable edge / A* route waypoint:
+            // allows walking across the screen (up to 150c) to open a Rare Chest/Supplies/Essence while
+            // still blacklisting in 2.0s if stuck with no movement progress (or >8s total).
+            if(interactApproachId!=b.interactId){
+                interactApproachId=b.interactId;
+                interactAnchor=b.player;
+                interactApproachAt=now;
+                interactStartAt=now;
+            }else{
+                if(dist(interactAnchor,b.player)>6*6){
+                    interactAnchor=b.player;
+                    interactApproachAt=now;
+                }
+                if(now-interactApproachAt>=2000||now-interactStartAt>=8000){
+                    input.releaseMove();
+                    b.ignoreInteract(b.interactId,now,60000);
+                    interactApproachId=0;
+                    interactApproachAt=0;
+                    interactStartAt=0;
+                    return;
+                }
+            }
+
+            float moveX=b.hasInteractApproachScreen?b.interactApproachX:b.aimX;
+            float moveY=b.hasInteractApproachScreen?b.interactApproachY:b.aimY;
+            if(cfg.inputMode==MoveWasd){
+                input.walkWasd(ox,oy,moveX,moveY,now);
+                return;
+            }
+            int moveKey='A'+cfg.move;
+            if(!cfg.holdToMove&&now<nextMoveAt)return;
+            if(input.walkTo(b.snap,moveX,moveY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+                if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
+            }
+            return;
+        }
+        interactApproachId=0;
+        interactApproachAt=0;
+        interactStartAt=0;
+
+        // --- Priority 3b: Expedition Optimal Explosive Placement & Detonation ---
+        if(b.intent==5){
+            progressAt=0;
+            if(b.expAction==1){
+                // Place next planned explosive charge: walk within 40 cells if needed, then tap 'V' + Left Click.
+                if(b.expTargetDistSq>40*40){
+                    expPlaceStage=0;
+                    if(cfg.inputMode==MoveWasd){
+                        input.walkWasd(ox,oy,b.aimX,b.aimY,now);
+                        return;
+                    }
+                    int moveKey='A'+cfg.move;
+                    if(!cfg.holdToMove&&now<nextMoveAt)return;
+                    if(input.walkTo(b.snap,b.aimX,b.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+                        if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
+                    }
+                    return;
+                }
+                input.releaseMove();
+                if(now<expNextActAt||input.pulsedKey||input.pulsedMouseBtn)return;
+                if(expPlaceStage==0){
+                    if(input.tapKey(cfg.expeditionKey,high(25,cfg.castHoldMs),now)){
+                        expPlaceStage=1;
+                        expNextActAt=now+180;
+                    }
+                }else{
+                    if(input.interactAt(b.snap,b.aimX,b.aimY,0,high(25,cfg.castHoldMs),now)){
+                        b.expPlanPlaced++;
+                        ++interactCount;
+                        expPlaceStage=0;
+                        expNextActAt=now+350;
+                    }
+                }
+                return;
+            }
+            if(b.expAction==2){
+                // All optimal charges placed: approach & Left Click the Detonator!
+                expPlaceStage=0;
+                if(b.expTargetDistSq>22*22){
+                    if(cfg.inputMode==MoveWasd){
+                        input.walkWasd(ox,oy,b.aimX,b.aimY,now);
+                        return;
+                    }
+                    int moveKey='A'+cfg.move;
+                    if(!cfg.holdToMove&&now<nextMoveAt)return;
+                    if(input.walkTo(b.snap,b.aimX,b.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+                        if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
+                    }
+                    return;
+                }
+                input.releaseMove();
+                if(now<expNextActAt||input.pulsedKey||input.pulsedMouseBtn)return;
+                if(input.interactAt(b.snap,b.aimX,b.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
+                    b.expDetonated=true;
+                    ++interactCount;
+                    expNextActAt=now+500;
+                }
+                return;
+            }
+            input.releaseMove();
+            return;
+        }
+        expPlaceStage=0;
+
+        // --- Priority 4: Walker Navigation, Exploration & Ground Effect Evasion ---
         if(b.intent==2){
             U64 stallLimit=(cfg.inputMode==MoveWasd)?1400:1800;
             if(!progressAt||b.goalKind!=lastNavGoalKind||dist(anchor,b.player)>7*7){
@@ -1332,7 +1475,7 @@ EXPORT const PluginInfoAbi* PluginSDK_GetInfo(){
         "Walker",
         version,
         "kokochan7",
-        "SDK v6 WASD assistant: Pick My Loot priority, on-screen Rare Supplies/Chests, anti-backtrack & boss lock, Entangle+Vines."
+        "SDK v6 WASD assistant: Combat -> Loot -> Interact/Mechanics (Essence, Expedition, Breach, Ritual, Delirium, Abyss, Incursion) -> Explore."
     };
     return &info;
 }

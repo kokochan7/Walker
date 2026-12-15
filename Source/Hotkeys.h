@@ -172,15 +172,25 @@ struct WalkerConfig {
     int lootRange=40;               // ground item detection radius in grid cells
     int lootWaitMs=650;             // wait window per loot drop / pickup event (ms)
 
-    // Auto-interact with nearby Chests, Shrines, Effigies, Supplies, Pots, etc.
+    // Auto-interact with nearby Chests, Shrines, Effigies, Supplies (Pots/Urns/Breakables removed)
     bool interactEnabled=true;      // master switch for nearby world interactables
     int interactRange=45;           // detection/approach range in grid cells (up to 150)
     bool interactScreenRare=true;   // automatically walk to & open any on-screen Magic/Rare Chest, Supplies, or Shrine
     int interactKey=0;              // 0=Left Click (default), or VK code for Interact keybind
     bool interactShrines=true;      // click unused Shrines
     bool interactChests=true;       // click unopened Chests, Strongboxes, Caches, Supplies
-    bool interactPots=true;         // click Pots, Urns, Barrels, Baskets, Crates, Bone Piles
-    bool interactSpecial=true;      // click Effigies, Reliquaries, Altars, Azmeri Wisps
+    bool interactSpecial=true;      // click Effigies, Reliquaries, Azmeri Wisps
+
+    // Endgame Mechanics (Essence, Expedition, Breach, Ritual, Delirium, Abyss, Incursion)
+    bool mechEssence=true;          // click imprisoned Essence monsters / monoliths to release & kill
+    bool mechExpedition=true;       // compute optimal explosive chain, place charges & detonate
+    int expeditionCharges=5;        // number of Expedition explosive charges (default 5)
+    int expeditionKey='V';          // PoE2 League Mechanic / Place Explosive hotkey (default V)
+    bool mechBreach=true;           // open Breach hands & Clasped Hands
+    bool mechRitual=true;           // activate Ritual Altars after clearing nearby monsters
+    bool mechDelirium=true;         // walk through Delirium Mirrors
+    bool mechAbyss=true;            // trigger Abyss cracks, follow pit, open Abyssal Troves
+    bool mechIncursion=true;        // interact with Incursion / Vaal Temple devices & caches
 
     bool endgameOnly=false;
     bool holdToMove=true;           // smooth continuous move-key hold in Click-to-Move mode
@@ -211,6 +221,8 @@ struct WalkerConfig {
         lootWaitMs=high(200,low(2500,lootWaitMs));
         interactRange=high(10,low(150,interactRange));
         if(interactKey!=0&&!Hotkeys::supported(interactKey))interactKey=0;
+        expeditionCharges=high(1,low(10,expeditionCharges));
+        if(!Hotkeys::supported(expeditionKey))expeditionKey='V';
     }
 
     bool save(const char* dir)const{
@@ -253,8 +265,16 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"InteractKey",interactKey);
         ok&=Hotkeys::writeInt(file,L"InteractShrines",interactShrines?1:0);
         ok&=Hotkeys::writeInt(file,L"InteractChests",interactChests?1:0);
-        ok&=Hotkeys::writeInt(file,L"InteractPots",interactPots?1:0);
         ok&=Hotkeys::writeInt(file,L"InteractSpecial",interactSpecial?1:0);
+        ok&=Hotkeys::writeInt(file,L"MechEssence",mechEssence?1:0);
+        ok&=Hotkeys::writeInt(file,L"MechExpedition",mechExpedition?1:0);
+        ok&=Hotkeys::writeInt(file,L"ExpeditionCharges",expeditionCharges);
+        ok&=Hotkeys::writeInt(file,L"ExpeditionKey",expeditionKey);
+        ok&=Hotkeys::writeInt(file,L"MechBreach",mechBreach?1:0);
+        ok&=Hotkeys::writeInt(file,L"MechRitual",mechRitual?1:0);
+        ok&=Hotkeys::writeInt(file,L"MechDelirium",mechDelirium?1:0);
+        ok&=Hotkeys::writeInt(file,L"MechAbyss",mechAbyss?1:0);
+        ok&=Hotkeys::writeInt(file,L"MechIncursion",mechIncursion?1:0);
         ok&=Hotkeys::writeInt(file,L"EndgameOnly",endgameOnly?1:0);
         ok&=Hotkeys::writeInt(file,L"HoldToMove",holdToMove?1:0);
         ok&=Hotkeys::writeInt(file,L"WaitForCast",waitForCast?1:0);
@@ -305,8 +325,16 @@ struct WalkerConfig {
         interactKey       =(int)GetPrivateProfileIntW(L"Walker",L"InteractKey",interactKey,file);
         interactShrines   =GetPrivateProfileIntW(L"Walker",L"InteractShrines",interactShrines?1:0,file)!=0;
         interactChests    =GetPrivateProfileIntW(L"Walker",L"InteractChests",interactChests?1:0,file)!=0;
-        interactPots      =GetPrivateProfileIntW(L"Walker",L"InteractPots",interactPots?1:0,file)!=0;
         interactSpecial   =GetPrivateProfileIntW(L"Walker",L"InteractSpecial",interactSpecial?1:0,file)!=0;
+        mechEssence       =GetPrivateProfileIntW(L"Walker",L"MechEssence",mechEssence?1:0,file)!=0;
+        mechExpedition    =GetPrivateProfileIntW(L"Walker",L"MechExpedition",mechExpedition?1:0,file)!=0;
+        expeditionCharges =(int)GetPrivateProfileIntW(L"Walker",L"ExpeditionCharges",expeditionCharges,file);
+        expeditionKey     =(int)GetPrivateProfileIntW(L"Walker",L"ExpeditionKey",expeditionKey,file);
+        mechBreach        =GetPrivateProfileIntW(L"Walker",L"MechBreach",mechBreach?1:0,file)!=0;
+        mechRitual        =GetPrivateProfileIntW(L"Walker",L"MechRitual",mechRitual?1:0,file)!=0;
+        mechDelirium      =GetPrivateProfileIntW(L"Walker",L"MechDelirium",mechDelirium?1:0,file)!=0;
+        mechAbyss         =GetPrivateProfileIntW(L"Walker",L"MechAbyss",mechAbyss?1:0,file)!=0;
+        mechIncursion     =GetPrivateProfileIntW(L"Walker",L"MechIncursion",mechIncursion?1:0,file)!=0;
         endgameOnly       =GetPrivateProfileIntW(L"Walker",L"EndgameOnly",endgameOnly?1:0,file)!=0;
         holdToMove        =GetPrivateProfileIntW(L"Walker",L"HoldToMove",holdToMove?1:0,file)!=0;
         waitForCast       =GetPrivateProfileIntW(L"Walker",L"WaitForCast",waitForCast?1:0,file)!=0;

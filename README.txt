@@ -1,4 +1,31 @@
-Walker 2.7.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 2.8.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 2.8.0
+- New Global Priority Order (Monsters -> Looting -> Interactions & Mechanics -> Exploring):
+  * Priority 1: Combat — attacks nearby enemies first (Unique -> Rare -> Magic ->
+    Normal, live health-bar verified, Entangle move+cast, Thrashing Vines once on
+    Rare/Boss).
+  * Priority 2: Looting — yields to Pick My Loot for filter-visible ground items.
+  * Priority 3: Interactions & Endgame Mechanics — Essences, Shrines, Chests/Supplies,
+    Effigies, Expedition, Breach, Ritual, Delirium, Abyss, and Incursion.
+  * Priority 4: Exploring — anti-backtrack unexplored frontier -> dense packs -> Boss.
+- Completely Removed Pots, Urns & Breakables:
+  * Removed all Pot/Urn/Breakable code and actively excluded pot/urn/barrel/basket/
+    crate/jar/vase/bonepile/cairn/sack/rubble/debris/corpse/destructible paths so
+    Walker never clicks breakables.
+- Essence Clicking Fix:
+  * Detects both Essence monoliths and imprisoned Essence rare monsters (clicking
+    the crystal to release them so Priority 1 Combat immediately kills them).
+- Expedition Optimal Explosive Placement & Detonation:
+  * Built-in greedy chain-optimal solver evaluates Runic Monster markers, Chest
+    markers, and Remnants within PoE2's tether reach (84c) and blast radius (30c),
+    presses your Expedition key (default V) + Left Click to place each charge at the
+    highest-value spot, and clicks the Detonator to start the encounter.
+- Endgame Mechanics Support (Breach, Ritual, Delirium, Abyss, Incursion):
+  * Dedicated Endgame Mechanics Settings card with per-mechanic toggles: walks
+    through Delirium Mirrors, triggers Breach hands & opens Clasped Hands, activates
+    Ritual Altars after clearing nearby mobs, triggers Abyss cracks & opens Abyssal
+    Troves, and interacts with Incursion / Vaal Temple devices.
 
 What's new in 2.7.0
 - Conquerors of Wraeclast Supplies & League Object Detection Fix:
@@ -163,7 +190,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.7.0 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.8.0 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

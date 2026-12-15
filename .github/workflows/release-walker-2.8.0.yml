@@ -1,0 +1,25 @@
+name: Publish Walker 2.8.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-2.8.0.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo '0d0ee9533c8bb3082b13226d76302a7133ec32d04ea09913ea8258064eb6f610  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo '5d89673561226e69596a8f68c50bb3346cf4e4b9179c2425c271524ea8af6508  Walker.dll' | sha256sum -c -
+          gh release create v2.8.0 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 2.8.0' --notes 'Walker 2.8.0 updates the global priority order and adds full Endgame Mechanics & Expedition automation while removing all Pots/Breakables code: (1) New Global Priority Order: Attack nearby Monsters first -> Looting (Pick My Loot) -> Interactions & Endgame Mechanics -> Exploring; (2) Completely removed Pots, Urns & Breakables code and actively excludes breakable prop paths so Walker never clicks pots/urns/barrels/rubble; (3) Fixed Essence clicking by detecting both Essence monoliths and imprisoned Essence rare monsters (clicking the crystal to release them so Combat kills them immediately); (4) Expedition Optimal Explosive Placement & Detonation: greedy chain-optimal solver evaluates Runic Monster markers, Chest markers, and Remnants (skipping Immune remnants) within 84c tether reach & 30c blast radius, presses your Expedition key (default V) + Left Click to place charges, and clicks the Detonator; (5) Endgame Mechanics support with per-mechanic toggles in Settings: Breach (walk-over starter & Clasped Hands), Ritual Altars, Delirium Mirrors, Abyss cracks & Troves, and Incursion / Vaal Temple devices. Close POEFixer and update via Plugins -> Plugin Manager / Add from GitHub, or extract Walker.zip beside Fixer.exe. Confirm WALKER 2.8.0 in Settings.'

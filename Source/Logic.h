@@ -28,11 +28,19 @@ struct Hazard {
 };
 
 enum InteractKind : int {
-    InteractNone    = 0,
-    InteractShrine  = 1,
-    InteractChest   = 2, // Chests, Strongboxes, Supplies, Caches
-    InteractPot     = 3, // Pots, Urns, Barrels, Baskets, Crates, Bone Piles
-    InteractSpecial = 4, // Effigies, Reliquaries, Altars, Azmeri Wisps
+    InteractNone     = 0,
+    InteractShrine   = 1,
+    InteractChest    = 2, // Chests, Strongboxes, Supplies, Caches, Breach Hands, Abyssal Troves
+    InteractEssence  = 3, // Imprisoned Essence monsters / Essence Monoliths
+    InteractSpecial  = 4, // Effigies, Reliquaries, Azmeri Wisps
+    InteractMechanic = 5, // Click-to-activate endgame mechanics (Ritual Altar, Incursion devices)
+    InteractWalkOver = 6, // Walk-through triggers (Delirium Mirror, Breach starter, Abyss crack)
+};
+
+struct ExpNode {
+    Cell p;
+    int weight; // Runic monster / buried chest = 3, Remnant = 2, normal marker = 1
+    bool isRemnant;
 };
 
 struct InteractCand {
@@ -45,7 +53,7 @@ struct InteractCand {
     Cell approach;  // nearest walkable floor cell adjacent to prop (for wagons/Supplies/chests)
     float x,y;
     bool hasScreen;
-    bool highValue; // Shrine or Magic/Rare/Unique Chest/Supplies/Strongbox
+    bool highValue; // Shrine, Essence, Magic/Rare Chest/Supplies, Strongbox, Endgame Mechanic
     bool directLos; // true if clearInteractLine succeeded; false means A* detour needed
     uintptr_t chest,shrine,targetable,transitionable;
 };
@@ -134,14 +142,23 @@ struct Logic {
     int lootRange=40;
     int lootWaitMs=650;
 
-    // Auto-interact configuration synced from WalkerConfig
+    // Auto-interact configuration synced from WalkerConfig (Pots/Urns/Breakables removed)
     bool interactEnabled=true;
     int interactRange=45;
     bool interactScreenRare=true;
     bool interactShrines=true;
     bool interactChests=true;
-    bool interactPots=true;
     bool interactSpecial=true;
+
+    // Endgame Mechanics configuration synced from WalkerConfig
+    bool mechEssence=true;
+    bool mechExpedition=true;
+    int expeditionCharges=5;
+    bool mechBreach=true;
+    bool mechRitual=true;
+    bool mechDelirium=true;
+    bool mechAbyss=true;
+    bool mechIncursion=true;
 
     // SDK feature availability flags (detected cleanly via HostAbi::size_bytes)
     bool sdkHasAreaId=false;
@@ -230,6 +247,28 @@ struct Logic {
     bool hasInteractApproachScreen=false;
     bool interactNeedsRoute=false;
 
+    // Expedition optimal explosive chain planner & state machine (intent == 5)
+    static constexpr int kMaxExpNodes=64;
+    static constexpr int kMaxExpCharges=10;
+    static constexpr int kExpReach=84; // safe margin under PoE2's 90-cell tether reach
+    static constexpr int kExpBlast=30; // PoE2 standard 30-cell blast radius
+    ExpNode expNodes[kMaxExpNodes]={};
+    int nExpNodes=0;
+    bool hasExpDetonator=false;
+    unsigned expDetonatorId=0;
+    Cell expDetonatorPos{};
+    float expDetonatorX=0,expDetonatorY=0;
+    bool expDetonatorHasScreen=false;
+    Cell expPlan[kMaxExpCharges]={};
+    int expPlanCount=0;
+    int expPlanPlaced=0;
+    int expPlanScore=0;
+    bool expPlanReady=false;
+    bool expDetonated=false;
+    int expAction=0; // 0=none, 1=place charge at expTargetCell, 2=click Detonator
+    Cell expTargetCell{};
+    int expTargetDistSq=0;
+
     // Goal tracking, travel momentum (anti-backtrack), mob density clusters, and boss checkpoint lock
     static constexpr int kMaxCands=8;
     static constexpr int kMaxMobNodes=48;
@@ -273,7 +312,7 @@ struct Logic {
     float aimVelX=0,aimVelY=0;
     U64 prevAimAt=0;
     bool aimLeadApplied=false;
-    // 0 idle, 1 combat, 2 navigation / hazard evasion, 3 world interactable, 4 looting (Pick My Loot)
+    // 0 idle, 1 combat, 2 exploration/evasion, 3 interact/mechanic, 4 looting (Pick My Loot), 5 expedition
     int intent=0;
     float cachedScale=0;
 
@@ -309,7 +348,9 @@ struct Logic {
         bossLastSeenAt=0;
         candCount=0;goalKind=GoalNone;
         roomsTotal=roomsMatched=0;roomRevision=0;
-        nHit=nHazard=nInteract=nCurLoot=nPrevLoot=nPendingLoot=matched=tiles=intent=0;
+        nHit=nHazard=nInteract=nProbes=nCurLoot=nPrevLoot=nPendingLoot=matched=tiles=intent=0;
+        nExpNodes=0;hasExpDetonator=false;expDetonatorId=0;expDetonatorHasScreen=false;
+        expPlanCount=expPlanPlaced=expPlanScore=0;expPlanReady=expDetonated=false;expAction=0;expTargetDistSq=0;
         seenLootHead=0;nearbyLootCount=0;lootWaitUntil=0;lootWaitActive=false;
         for(int i=0;i<kMaxSeenLoot;++i)seenLootIds[i]=0;
         for(int i=0;i<kMaxIgnoredEnemies;++i)ignoredEnemies[i]={};
@@ -459,21 +500,37 @@ struct Logic {
                glob("*ally*",typeId)||glob("*friendly*",typeId)||glob("*shrine*",typeId);
     }
 
-    static bool isExcludedInteractPath(const char* path){
+    static bool isBreakablePropPath(const char* path){
         if(!path||!path[0])return false;
-        return glob("*portal*",path)||glob("*waypoint*",path)||
-               glob("*checkpoint*",path)||glob("*areatransition*",path)||
-               glob("*stash*",path)||glob("*mapdevice*",path)||glob("*well*",path)||
-               glob("*craftingbench*",path)||glob("*salvage*",path)||glob("*reforging*",path);
+        return glob("*pot*",path)||glob("*urn*",path)||glob("*barrel*",path)||
+               glob("*basket*",path)||glob("*crate*",path)||glob("*jar*",path)||
+               glob("*vase*",path)||glob("*amphora*",path)||glob("*bonepile*",path)||
+               glob("*cairn*",path)||glob("*sack*",path)||glob("*breakable*",path)||
+               glob("*destructible*",path)||glob("*boulder*",path)||glob("*cocoon*",path)||
+               glob("*rubble*",path)||glob("*debris*",path)||glob("*cask*",path)||
+               glob("*keg*",path)||glob("*jug*",path)||glob("*bottle*",path)||
+               glob("*corpse*",path)||glob("*deadbody*",path)||glob("*stump*",path)||
+               glob("*log_*",path)||glob("*pod*",path)||glob("*egg*",path);
+    }
+
+    static bool isExcludedInteractPath(const char* path,bool hasIcon=false){
+        if(!path||!path[0])return false;
+        if(glob("*townportal*",path)||glob("*portal_town*",path)||glob("*returnportal*",path)||
+           glob("*waypoint*",path)||glob("*checkpoint*",path)||glob("*areatransition*",path)||
+           glob("*stash*",path)||glob("*mapdevice*",path)||glob("*well*",path)||
+           glob("*craftingbench*",path)||glob("*salvage*",path)||glob("*reforging*",path))return true;
+        if(!hasIcon&&!isLeagueSupplyPath(path)&&isBreakablePropPath(path))return true;
+        return false;
     }
 
     static bool isExcludedMinimapFallbackPath(const char* path){
         if(!path||!path[0])return false;
-        return glob("*ritual*",path)||glob("*essence*",path)||glob("*expedition*",path)||
-               glob("*mirror*",path)||glob("*delirium*",path)||glob("*sanctum*",path)||
-               glob("*ultimatum*",path)||glob("*trial*",path)||glob("*harvest*",path)||
-               glob("*blight*",path)||glob("*legion*",path)||glob("*breach*",path)||
-               glob("*abyss*",path)||glob("*door*",path)||glob("*gate*",path)||
+        return glob("*portal*",path)||glob("*ritual*",path)||glob("*essence*",path)||
+               glob("*expedition*",path)||glob("*detonator*",path)||glob("*mirror*",path)||
+               glob("*delirium*",path)||glob("*sanctum*",path)||glob("*ultimatum*",path)||
+               glob("*trial*",path)||glob("*harvest*",path)||glob("*blight*",path)||
+               glob("*legion*",path)||glob("*breach*",path)||glob("*abyss*",path)||
+               glob("*incursion*",path)||glob("*door*",path)||glob("*gate*",path)||
                glob("*lever*",path)||glob("*switch*",path)||glob("*vendor*",path)||
                glob("*npc*",path)||glob("*boss*",path)||glob("*transition*",path)||
                glob("*entrance*",path)||glob("*exit*",path);
@@ -489,13 +546,51 @@ struct Logic {
                glob("*strongbox*",path)||glob("*cache*",path);
     }
 
-    static bool isPotPath(const char* path){
+    static bool isExpeditionDetonatorPath(const char* path){
         if(!path||!path[0])return false;
-        return glob("*pot*",path)||glob("*urn*",path)||glob("*barrel*",path)||
-               glob("*basket*",path)||glob("*crate*",path)||glob("*jar*",path)||
-               glob("*vase*",path)||glob("*amphora*",path)||glob("*bonepile*",path)||
-               glob("*cairn*",path)||glob("*sack*",path)||glob("*breakable*",path)||
-               glob("*destructible*",path)||glob("*boulder*",path)||glob("*cocoon*",path);
+        return glob("*detonator*",path)||glob("*expedition*explosive*",path);
+    }
+
+    static bool isEssencePath(const char* path){
+        if(!path||!path[0])return false;
+        return glob("*essence*",path)&&!glob("*chest*",path);
+    }
+
+    static bool isBreachWalkPath(const char* path){
+        if(!path||!path[0])return false;
+        return glob("*breach*starter*",path)||glob("*breach*hand*",path)||
+               glob("*breach*object*",path)||glob("*breach*portal*",path)||
+               glob("*breach*spawner*",path);
+    }
+
+    static bool isRitualPath(const char* path){
+        if(!path||!path[0])return false;
+        return glob("*ritual*altar*",path)||glob("*ritual*totem*",path)||glob("*ritual*rune*",path);
+    }
+
+    static bool isDeliriumMirrorPath(const char* path){
+        if(!path||!path[0])return false;
+        return glob("*delirium*mirror*",path)||glob("*affliction*mirror*",path)||
+               glob("*mirror*delirium*",path)||glob("*affliction*initiator*",path)||
+               glob("*delirium*initiator*",path);
+    }
+
+    static bool isAbyssWalkPath(const char* path){
+        if(!path||!path[0])return false;
+        return glob("*abyss*crack*",path)||glob("*abyss*node*",path)||
+               glob("*abyss*pit*",path)||glob("*lightless*crack*",path);
+    }
+
+    static bool isAbyssChestPath(const char* path){
+        if(!path||!path[0])return false;
+        return glob("*abyss*chest*",path)||glob("*abyss*trove*",path)||glob("*abyss*hoard*",path);
+    }
+
+    static bool isIncursionPath(const char* path){
+        if(!path||!path[0])return false;
+        if(glob("*exit*",path)||glob("*return*",path)||glob("*town*",path))return false;
+        return glob("*incursion*",path)||glob("*vaal_temple*",path)||
+               glob("*timeportal*",path)||glob("*chronicle*",path);
     }
 
     static bool isSpecialInteractPath(const char* path){
@@ -581,7 +676,7 @@ struct Logic {
                 b.addHazard(p,16.f,e->world_x,e->world_y,e->world_z,"DeliriumBomb");
                 return 1;
             }
-            // 2. Ground loot tracking for Pick My Loot (Priority 1 yield)
+            // 2. Ground loot tracking for Pick My Loot (Priority 2 yield)
             if(e->entity_type==PSDK_ENTITY_TYPE_ITEM){
                 if(b.lootYieldEnabled&&e->id&&c&&c->targetable&&d<=b.lootRange*b.lootRange&&b.nCurLoot<kMaxLoot){
                     b.curLoot[b.nCurLoot++]={e->id,d,c->targetable};
@@ -590,6 +685,24 @@ struct Logic {
             }
             if(e->entity_type==PSDK_ENTITY_TYPE_PLAYER)return 1;
 
+            // 2b. Expedition Markers & Remnants for optimal explosive-chain planning!
+            if(e->entity_type==PSDK_ENTITY_TYPE_EXPEDITION_MARKER||
+               e->entity_type==PSDK_ENTITY_TYPE_EXPEDITION_REMNANT){
+                if(b.mechExpedition&&!b.expDetonated&&d<=170*170&&b.nExpNodes<kMaxExpNodes){
+                    bool isRem=(e->entity_type==PSDK_ENTITY_TYPE_EXPEDITION_REMNANT);
+                    int wt=isRem?2:1;
+                    if(e->path_addr){
+                        char ebuf[256]={};
+                        if(b.readStr(e->path_addr,ebuf,sizeof(ebuf))){
+                            if(isRem&&glob("*immune*",ebuf))return 1; // avoid immunity remnants
+                            if(!isRem&&(glob("*runic*",ebuf)||glob("*chest*",ebuf)||glob("*big*",ebuf)||glob("*skull*",ebuf)))wt=3;
+                        }
+                    }
+                    b.expNodes[b.nExpNodes++]={p,wt,isRem};
+                }
+                return 1;
+            }
+
             bool wantHazard=b.avoidGroundEffects&&b.nHazard<kMaxHazards&&d<=55*55;
             bool isChestOrShrine=(e->entity_type==PSDK_ENTITY_TYPE_SHRINE||
                                   e->entity_type==PSDK_ENTITY_TYPE_CHEST||
@@ -597,8 +710,6 @@ struct Logic {
             bool hasIcon=(c&&c->minimap_icon!=0);
             bool blockedType=(e->entity_type==PSDK_ENTITY_TYPE_NPC||
                               e->entity_type==PSDK_ENTITY_TYPE_AREA_TRANSITION||
-                              e->entity_type==PSDK_ENTITY_TYPE_EXPEDITION_MARKER||
-                              e->entity_type==PSDK_ENTITY_TYPE_EXPEDITION_REMNANT||
                               e->entity_type==PSDK_ENTITY_TYPE_DELIRIUM_SPAWNER||
                               (c&&(c->npc||c->area_transition||c->triggerable_blockage)));
             bool isInteractType=(isChestOrShrine||
@@ -606,24 +717,26 @@ struct Logic {
                                  e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT||
                                  e->entity_type==PSDK_ENTITY_TYPE_UNIDENTIFIED||
                                  e->entity_type==PSDK_ENTITY_TYPE_RENDERABLE);
-            // Never drop Chests/Shrines/MinimapIcon league props (e.g. Conquerors Supplies) on is_sleeping or USELESS!
+            // Never drop Chests/Shrines/MinimapIcon league props (Conquerors Supplies, Essences, Mechanics) on is_sleeping or USELESS!
             bool allowSleep=isChestOrShrine||hasIcon||!e->is_sleeping;
             bool allowState=(e->entity_state!=PSDK_ENTITY_STATE_USELESS)||isChestOrShrine||hasIcon;
+            bool anyMechanicOn=(b.mechEssence||b.mechExpedition||b.mechBreach||b.mechRitual||
+                                b.mechDelirium||b.mechAbyss||b.mechIncursion);
             bool isHighValueCand=isInteractType&&
                 ((e->entity_type==PSDK_ENTITY_TYPE_SHRINE||(c&&c->shrine))||
                  (e->entity_subtype>=PSDK_ENTITY_SUBTYPE_CHEST_MAGIC&&
                   e->entity_subtype<=PSDK_ENTITY_SUBTYPE_OMEN_CHEST)||
-                 e->rarity>=1||hasIcon);
+                 e->rarity>=1||hasIcon||anyMechanicOn);
             bool inRange=(d<=b.interactRange*b.interactRange);
             bool allowScreenRare=(!inRange&&b.interactScreenRare&&isHighValueCand&&d<=150*150);
-            bool wantInteract=b.interactEnabled&&!blockedType&&isInteractType&&allowSleep&&allowState&&
-                              c&&(c->targetable||c->chest||c->shrine)&&
+            bool wantInteract=(b.interactEnabled||anyMechanicOn)&&!blockedType&&isInteractType&&allowSleep&&allowState&&
+                              c&&(c->targetable||c->chest||c->shrine||hasIcon)&&
                               e->id&&(inRange||allowScreenRare)&&
                               !b.isInteractIgnored(e->id,b.scanNow);
 
             char buf[512]={};
             bool hasPath=false;
-            if(e->path_addr&&(!b.hasCheckpoint||wantHazard||wantInteract||(d<=55*55&&c&&(c->targetable||c->minimap_icon||c->chest)))){
+            if(e->path_addr&&(!b.hasCheckpoint||wantHazard||wantInteract||(b.mechExpedition&&!b.expDetonated&&d<=150*150)||(d<=55*55&&c&&(c->targetable||c->minimap_icon||c->chest)))){
                 hasPath=b.readStr(e->path_addr,buf,512);
             }
 
@@ -643,6 +756,19 @@ struct Logic {
                     b.checkpointPos=p;
                     b.hasCheckpoint=true;
                 }
+                // Detect Expedition Detonator (start anchor for optimal explosive placement)
+                if(b.mechExpedition&&!b.expDetonated&&d<=150*150&&c&&c->targetable&&isExpeditionDetonatorPath(buf)){
+                    TargetableAbi dtg{};
+                    if(b.h->components.read_targetable(c->targetable,&dtg)&&dtg.valid&&dtg.is_targetable&&!dtg.hidden_from_player){
+                        b.hasExpDetonator=true;
+                        b.expDetonatorId=e->id;
+                        b.expDetonatorPos=p;
+                        float dsx=0,dsy=0;
+                        b.expDetonatorHasScreen=b.h->render.world_to_screen(e->world_x,e->world_y,e->world_z,&dsx,&dsy)&&b.safePoint(dsx,dsy);
+                        b.expDetonatorX=dsx;b.expDetonatorY=dsy;
+                    }
+                    return 1;
+                }
                 if(wantHazard&&(glob("*visibleservergroundeffect*",buf)||glob("*ground_effects*",buf)||glob("*volatile*",buf))){
                     float scale=(b.cachedScale>=1.f&&b.cachedScale<50.f)?b.cachedScale:10.87f;
                     float rGrid=14.f;
@@ -661,84 +787,64 @@ struct Logic {
                 }
             }
 
-            // 3. Nearby & on-screen world interactables: Shrines, Conquerors Supplies, Chests, Strongboxes, Pots, Effigies, Wisps.
+            // 3. Nearby & on-screen world interactables & Endgame Mechanics (NO Pots/Urns/Breakables!).
             if(wantInteract){
-                if(hasPath&&isExcludedInteractPath(buf))return 1;
+                if(hasPath&&isExcludedInteractPath(buf,hasIcon))return 1;
                 int kind=InteractNone;
-                bool supplyPath=(hasPath&&isLeagueSupplyPath(buf));
-                bool iconSupply=(hasIcon&&c->targetable&&(!hasPath||!isExcludedMinimapFallbackPath(buf)));
-                bool highValueChest=(e->entity_subtype>=PSDK_ENTITY_SUBTYPE_CHEST_MAGIC&&
-                                     e->entity_subtype<=PSDK_ENTITY_SUBTYPE_OMEN_CHEST)||
-                                    supplyPath||iconSupply||
-                                    (e->rarity>=1&&(e->entity_type==PSDK_ENTITY_TYPE_CHEST||c->chest||
-                                                    (hasPath&&glob("*chest*",buf))));
+                bool highVal=false;
 
-                if(e->entity_type==PSDK_ENTITY_TYPE_SHRINE||c->shrine){
-                    if(b.interactShrines)kind=InteractShrine;
-                }else if(e->entity_type==PSDK_ENTITY_TYPE_CHEST||c->chest){
-                    if(e->is_chest_opened)return 1;
-                    if(highValueChest){
-                        if(b.interactChests)kind=InteractChest;
-                    }else if(hasPath&&isSpecialInteractPath(buf)){
+                // --- Endgame Mechanics first ---
+                if(b.mechEssence&&hasPath&&isEssencePath(buf)&&c->targetable){
+                    kind=InteractEssence;highVal=true;
+                }else if(b.mechDelirium&&hasPath&&isDeliriumMirrorPath(buf)){
+                    kind=InteractWalkOver;highVal=true;
+                }else if(b.mechBreach&&hasPath&&isBreachWalkPath(buf)){
+                    kind=InteractWalkOver;highVal=true;
+                }else if(b.mechAbyss&&hasPath&&isAbyssWalkPath(buf)){
+                    kind=InteractWalkOver;highVal=true;
+                }else if(b.mechAbyss&&hasPath&&isAbyssChestPath(buf)){
+                    if(!e->is_chest_opened){kind=InteractChest;highVal=true;}
+                }else if(b.mechRitual&&hasPath&&isRitualPath(buf)&&c->targetable){
+                    kind=InteractMechanic;highVal=true;
+                }else if(b.mechIncursion&&hasPath&&isIncursionPath(buf)&&c->targetable){
+                    kind=InteractMechanic;highVal=true;
+                }else if(b.interactEnabled){
+                    // --- Standard World Interactables (Shrines, Supplies, Chests, Strongboxes, Breach Hands, Effigies) ---
+                    bool supplyPath=(hasPath&&isLeagueSupplyPath(buf));
+                    bool iconSupply=(hasIcon&&c->targetable&&(!hasPath||!isExcludedMinimapFallbackPath(buf)));
+                    bool breachChest=(b.mechBreach&&e->entity_subtype==PSDK_ENTITY_SUBTYPE_BREACH_CHEST);
+                    bool highValueChest=(e->entity_subtype>=PSDK_ENTITY_SUBTYPE_CHEST_MAGIC&&
+                                         e->entity_subtype<=PSDK_ENTITY_SUBTYPE_OMEN_CHEST)||
+                                        supplyPath||iconSupply||breachChest||
+                                        (e->rarity>=1&&(e->entity_type==PSDK_ENTITY_TYPE_CHEST||c->chest||
+                                                        (hasPath&&glob("*chest*",buf))));
+
+                    if(e->entity_type==PSDK_ENTITY_TYPE_SHRINE||c->shrine){
+                        if(b.interactShrines){kind=InteractShrine;highVal=true;}
+                    }else if(e->entity_type==PSDK_ENTITY_TYPE_CHEST||c->chest){
+                        if(e->is_chest_opened)return 1;
+                        if(highValueChest){
+                            if(b.interactChests||breachChest){kind=InteractChest;highVal=true;}
+                        }else if(hasPath&&isSpecialInteractPath(buf)){
+                            if(b.interactSpecial)kind=InteractSpecial;
+                        }else{
+                            if(b.interactChests)kind=InteractChest;
+                        }
+                    }else if(e->entity_type==PSDK_ENTITY_TYPE_AZMERI_WISP){
                         if(b.interactSpecial)kind=InteractSpecial;
-                    }else if(hasPath&&isPotPath(buf)){
-                        if(b.interactPots)kind=InteractPot;
-                    }else{
-                        if(b.interactChests)kind=InteractChest;
-                    }
-                }else if(e->entity_type==PSDK_ENTITY_TYPE_AZMERI_WISP){
-                    if(b.interactSpecial)kind=InteractSpecial;
-                }else if(c->targetable){
-                    // Covers OTHER_IMPORTANT, UNIDENTIFIED, and RENDERABLE league objects (such as Conquerors Supplies!).
-                    if(supplyPath||iconSupply){
-                        if(b.interactChests)kind=InteractChest;
-                    }else if(hasPath&&isSpecialInteractPath(buf)){
-                        if(b.interactSpecial)kind=InteractSpecial;
-                    }else if(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT&&hasPath&&glob("*chest*",buf)){
-                        if(b.interactChests)kind=InteractChest;
-                    }else if(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT&&hasPath&&
-                             (glob("*pottery*",buf)||glob("*urn*",buf)||glob("*cairn*",buf))){
-                        if(b.interactPots)kind=InteractPot;
+                    }else if(c->targetable){
+                        if(supplyPath||iconSupply){
+                            if(b.interactChests){kind=InteractChest;highVal=true;}
+                        }else if(hasPath&&isSpecialInteractPath(buf)){
+                            if(b.interactSpecial)kind=InteractSpecial;
+                        }else if(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT&&hasPath&&glob("*chest*",buf)){
+                            if(b.interactChests)kind=InteractChest;
+                        }
                     }
                 }
 
                 if(kind!=InteractNone){
-                    float sx=0,sy=0;
-                    bool projected=b.h->render.world_to_screen(e->world_x,e->world_y,e->world_z,&sx,&sy)!=0;
-                    bool onScreen=projected&&b.onScreenPoint(sx,sy);
-                    bool hasSafeScreen=projected&&b.safePoint(sx,sy);
-                    bool highVal=(kind==InteractShrine||highValueChest);
-
-                    // Beyond interactRange: ONLY accept if it's a visible on-screen Magic/Rare Chest, Supplies, or Shrine!
-                    if(!inRange&&!(highVal&&onScreen))return 1;
-
-                    Cell approach{};
-                    bool directLos=b.grid.clearInteractLine(b.player,p,approach);
-                    bool reachable=directLos;
-                    if(!directLos&&highVal&&(onScreen||inRange)){
-                        // High-value prop behind a pillar/corner on screen: snap to walkable edge and let A* verify/route!
-                        approach=p;
-                        reachable=b.grid.snap(approach,14);
-                    }
-                    if(reachable){
-                        int approachD=dist(b.player,approach);
-                        int effD=low(d,approachD);
-                        int score=effD;
-                        if(kind==InteractShrine)score=effD*5/10;
-                        else if(highValueChest)score=effD*55/100;
-                        else if(kind==InteractSpecial)score=effD*75/100;
-                        else if(kind==InteractChest)score=effD*85/100;
-                        else score=effD*120/100;
-                        if(!directLos)score=score*13/10; // prefer direct-LOS props before detouring around pillars
-
-                        if(b.nInteract<kMaxInteract||score<b.interacts[kMaxInteract-1].score){
-                            int i=low(b.nInteract,kMaxInteract-1);
-                            while(i>0&&b.interacts[i-1].score>score){b.interacts[i]=b.interacts[i-1];--i;}
-                            b.interacts[i]={e->id,d,approachD,score,kind,p,approach,sx,sy,hasSafeScreen,
-                                            highVal,directLos,c->chest,c->shrine,c->targetable,c->transitionable};
-                            if(b.nInteract<kMaxInteract)++b.nInteract;
-                        }
-                    }
+                    b.tryAddInteract(e,c,p,d,inRange,kind,highVal);
                 }
             }
             return 1;
@@ -766,20 +872,36 @@ struct Logic {
             if(!b.h->components.read_positioned(c->positioned,&pos)||!pos.valid||pos.is_friendly)return 1;
             TargetableAbi tg{};
             if(!b.h->components.read_targetable(c->targetable,&tg)||!tg.valid||
-               !tg.is_targetable||!tg.is_highlightable||tg.hidden_from_player)return 1;
+               !tg.is_targetable||tg.hidden_from_player)return 1;
+
+            // Check buffs once: detect BOTH untargetable guards AND imprisoned Essence monsters!
+            bool buffBlocked=false,buffEssence=false;
+            int closeCheckR=high(b.radius,150);
+            if(d<=closeCheckR*closeCheckR&&c->buffs){
+                b.inspectEnemyBuffs(c->buffs,buffBlocked,buffEssence);
+            }
+
+            // Imprisoned Essence monster (e.g. "Spiked Scuttler — imprisoned by powerful Essences"):
+            // cannot be damaged yet, so route it to Auto-Interact (InteractEssence) to click & release it!
+            if(buffEssence&&b.mechEssence&&!b.isInteractIgnored(e->id,b.scanNow)){
+                bool inRange=(d<=b.interactRange*b.interactRange);
+                if(inRange||(b.interactScreenRare&&d<=150*150)){
+                    b.tryAddInteract(e,c,p,d,inRange,InteractEssence,true);
+                }
+                return 1;
+            }
+
+            if(!tg.is_highlightable||buffBlocked)return 1;
+
             if(c->life&&b.h->components.read_life){
                 LifeAbi lf{};
                 if(!b.h->components.read_life(c->life,&lf)||!lf.valid||
                    !lf.health.valid||lf.health.total<=1||lf.health.current<=0)return 1;
                 hpPool=lf.health.current+high(0,lf.energy_shield.current);
             }
-            int closeCheckR=high(b.radius,95);
-            if(d<=closeCheckR*closeCheckR){
-                if(e->path_addr){
-                    char pbuf[256]={};
-                    if(b.readStr(e->path_addr,pbuf,sizeof(pbuf))&&isNonCombatMonsterPath(pbuf))return 1;
-                }
-                if(c->buffs&&b.hasUntargetableBuff(c->buffs))return 1;
+            if(d<=high(b.radius,95)*high(b.radius,95)&&e->path_addr){
+                char pbuf[256]={};
+                if(b.readStr(e->path_addr,pbuf,sizeof(pbuf))&&isNonCombatMonsterPath(pbuf))return 1;
             }
         }
 
@@ -834,6 +956,43 @@ struct Logic {
         return 1;
     }
 
+    void tryAddInteract(const EntityInfoAbi* e,const ComponentAddressesAbi* c,Cell p,int d,bool inRange,int kind,bool highVal){
+        float sx=0,sy=0;
+        bool projected=h->render.world_to_screen(e->world_x,e->world_y,e->world_z,&sx,&sy)!=0;
+        bool onScreen=projected&&onScreenPoint(sx,sy);
+        bool hasSafeScreen=projected&&safePoint(sx,sy);
+
+        // Beyond interactRange: ONLY accept if it's a visible on-screen high-value object / mechanic!
+        if(!inRange&&!(highVal&&onScreen))return;
+
+        Cell approach{};
+        bool directLos=grid.clearInteractLine(player,p,approach);
+        bool reachable=directLos;
+        if(!directLos&&highVal&&(onScreen||inRange)){
+            approach=p;
+            reachable=grid.snap(approach,14);
+        }
+        if(!reachable)return;
+
+        int approachD=dist(player,approach);
+        int effD=low(d,approachD);
+        int score=effD;
+        if(kind==InteractShrine)score=effD*50/100;
+        else if(kind==InteractEssence)score=effD*52/100;
+        else if(highVal)score=effD*58/100;
+        else if(kind==InteractSpecial)score=effD*75/100;
+        else score=effD*85/100;
+        if(!directLos)score=score*13/10;
+
+        if(nInteract<kMaxInteract||score<interacts[kMaxInteract-1].score){
+            int i=low(nInteract,kMaxInteract-1);
+            while(i>0&&interacts[i-1].score>score){interacts[i]=interacts[i-1];--i;}
+            interacts[i]={e->id,d,approachD,score,kind,p,approach,sx,sy,hasSafeScreen,
+                          highVal,directLos,c->chest,c->shrine,c->targetable,c->transitionable};
+            if(nInteract<kMaxInteract)++nInteract;
+        }
+    }
+
     static bool isNonCombatMonsterPath(const char* path){
         if(!path||!*path)return false;
         return glob("*spearwall*",path)||
@@ -842,6 +1001,11 @@ struct Logic {
                glob("*targetdummy*",path)||
                glob("*statue_prop*",path)||
                glob("*invisiblewall*",path);
+    }
+
+    static bool isEssenceBuffName(const char* name){
+        if(!name||!*name)return false;
+        return glob("*essence*",name)||glob("*frozen_in_time*",name)||glob("*imprisoned*",name);
     }
 
     static bool isUntargetableBuffName(const char* name){
@@ -864,24 +1028,28 @@ struct Logic {
     struct BuffCheckCtx {
         const Logic* logic;
         bool blocked;
+        bool essence;
     };
 
     static int32_t visitEnemyBuff(const BuffAbi* bf,void* ud){
         auto* ctx=static_cast<BuffCheckCtx*>(ud);
         if(!bf||!bf->name_addr)return 1;
         char name[96]={};
-        if(ctx->logic->readStr(bf->name_addr,name,sizeof(name))&&isUntargetableBuffName(name)){
-            ctx->blocked=true;
-            return 0; // stop enumerating early
+        if(ctx->logic->readStr(bf->name_addr,name,sizeof(name))){
+            if(isEssenceBuffName(name)){ctx->essence=true;ctx->blocked=true;}
+            else if(isUntargetableBuffName(name))ctx->blocked=true;
+            if(ctx->blocked&&ctx->essence)return 0;
         }
         return 1;
     }
 
-    bool hasUntargetableBuff(uintptr_t buffsAddr)const{
-        if(!buffsAddr||!h||!h->components.enumerate_buffs)return false;
-        BuffCheckCtx ctx{this,false};
+    void inspectEnemyBuffs(uintptr_t buffsAddr,bool& blockedOut,bool& essenceOut)const{
+        blockedOut=false;essenceOut=false;
+        if(!buffsAddr||!h||!h->components.enumerate_buffs)return;
+        BuffCheckCtx ctx{this,false,false};
         h->components.enumerate_buffs(buffsAddr,visitEnemyBuff,&ctx);
-        return ctx.blocked;
+        blockedOut=ctx.blocked;
+        essenceOut=ctx.essence;
     }
 
     bool isEnemyIgnored(unsigned id,U64 now)const{
@@ -1087,7 +1255,7 @@ struct Logic {
         interactKind=InteractNone;
         interactDistSq=0;
         hasInteractApproachScreen=false;
-        if(!interactEnabled||nInteract<=0)return false;
+        if(nInteract<=0)return false;
 
         for(int i=0;i<nInteract;++i){
             const InteractCand& t=interacts[i];
@@ -1096,7 +1264,7 @@ struct Logic {
             // In Combat-Only mode, never walk toward distant props — only click if already in reach.
             if(navMode==NavCombatOnly&&effD>kInteractClickDist*kInteractClickDist)continue;
 
-            // Never walk into an active Ground Effect hazard to open a chest/pot.
+            // Never walk into an active Ground Effect hazard to open a chest/mechanic.
             if(avoidGroundEffects&&nHazard>0){
                 bool unsafe=false;
                 for(int j=0;j<nHazard;++j){
@@ -1123,7 +1291,7 @@ struct Logic {
                     shrineConfirmed=true;
                 }
             }
-            if(t.targetable&&h->components.read_targetable){
+            if(t.kind!=InteractWalkOver&&t.targetable&&h->components.read_targetable){
                 TargetableAbi tg{};
                 if(h->components.read_targetable(t.targetable,&tg)&&tg.valid){
                     if(tg.hidden_from_player)continue;
@@ -1675,8 +1843,95 @@ struct Logic {
         }
     }
 
+    // Greedy Chain-Optimal Expedition Explosive Solver:
+    // Starting from the Detonator, computes up to `expeditionCharges` walkable placement spots
+    // (each within kExpReach=84c tether reach of the previous explosive) that maximize total
+    // weighted Runic Monster / Chest Marker / Remnant coverage within kExpBlast=30c!
+    void planExpeditionChain(){
+        expPlanCount=0;
+        expPlanPlaced=0;
+        expPlanScore=0;
+        if(!hasExpDetonator||nExpNodes<=0)return;
+
+        Cell anchor=expDetonatorPos;
+        grid.snap(anchor,10);
+        bool covered[kMaxExpNodes]={};
+        int maxCharges=high(1,low(kMaxExpCharges,expeditionCharges));
+        int reachSq=kExpReach*kExpReach;
+        int blastSq=kExpBlast*kExpBlast;
+
+        for(int ch=0;ch<maxCharges;++ch){
+            int bestGain=0;
+            Cell bestSpot{};
+            bool found=false;
+
+            auto evalSpot=[&](Cell cand){
+                if(!grid.snap(cand,6))return;
+                if(dist(anchor,cand)>reachSq)return;
+                int gain=0;
+                for(int j=0;j<nExpNodes;++j){
+                    if(!covered[j]&&dist(cand,expNodes[j].p)<=blastSq)gain+=expNodes[j].weight;
+                }
+                if(gain>bestGain||(gain==bestGain&&gain>0&&dist(anchor,cand)<dist(anchor,bestSpot))){
+                    bestGain=gain;
+                    bestSpot=cand;
+                    found=true;
+                }
+            };
+
+            for(int i=0;i<nExpNodes;++i){
+                if(covered[i])continue;
+                evalSpot(expNodes[i].p);
+                // Also test midpoints with nearby uncovered markers so one charge covers two clusters!
+                for(int k=i+1;k<nExpNodes;++k){
+                    if(covered[k])continue;
+                    if(dist(expNodes[i].p,expNodes[k].p)<=blastSq*4){
+                        Cell mid{(expNodes[i].p.x+expNodes[k].p.x)/2,(expNodes[i].p.y+expNodes[k].p.y)/2};
+                        evalSpot(mid);
+                    }
+                }
+            }
+
+            if(!found||bestGain<=0)break;
+            expPlan[expPlanCount++]=bestSpot;
+            expPlanScore+=bestGain;
+            for(int j=0;j<nExpNodes;++j){
+                if(!covered[j]&&dist(bestSpot,expNodes[j].p)<=blastSq)covered[j]=true;
+            }
+            anchor=bestSpot;
+        }
+        if(expPlanCount>0)expPlanReady=true;
+    }
+
+    bool prepareExpeditionStep(){
+        expAction=0;
+        if(!mechExpedition||expDetonated||!hasExpDetonator||navMode==NavCombatOnly)return false;
+        if(!expPlanReady)planExpeditionChain();
+        if(!expPlanReady||expPlanCount<=0)return false;
+
+        if(expPlanPlaced<expPlanCount){
+            Cell target=expPlan[expPlanPlaced];
+            expTargetCell=target;
+            expTargetDistSq=dist(player,target);
+            float sx=0,sy=0;
+            if(!projectCell(target,sx,sy))return false;
+            aimX=sx;aimY=sy;
+            expAction=1; // place explosive charge
+            return true;
+        }
+
+        // All planned charges placed -> walk to Detonator and click it!
+        expTargetCell=expDetonatorPos;
+        expTargetDistSq=dist(player,expDetonatorPos);
+        float sx=expDetonatorX,sy=expDetonatorY;
+        if(!expDetonatorHasScreen&&!projectCell(expDetonatorPos,sx,sy))return false;
+        aimX=sx;aimY=sy;
+        expAction=2; // click Detonator
+        return true;
+    }
+
     void update(U64 now,bool running=false){
-        intent=0;aimId=0;
+        intent=0;aimId=0;expAction=0;
         if(!h)return;
 
         refreshPlayerTelemetry(now);
@@ -1747,7 +2002,7 @@ struct Logic {
         grid.markVisited(player,62);
         scanDestinations(now);
 
-        // Single-pass entity scan for ground loot, interactables, combat targets, ground effects, and checkpoints.
+        // Single-pass entity scan for monsters, ground loot, interactables, Expedition, mechanics, hazards, and checkpoints.
         scanNow=now;
         nCurLoot=0;
         nHit=0;
@@ -1755,6 +2010,9 @@ struct Logic {
         nInteract=0;
         nProbes=0;
         nMobNodes=0;
+        nExpNodes=0;
+        hasExpDetonator=false;
+        expDetonatorHasScreen=false;
         interactId=0;
         interactKind=InteractNone;
         interactDistSq=0;
@@ -1772,7 +2030,7 @@ struct Logic {
         evaluateKiteAndDodge(hasEnemy);
         updateLootPriority(now);
 
-        // Safety guard: immediately step out of lethal Ground Effects before looting/interacting.
+        // Safety guard: immediately step out of lethal Ground Effects when no enemy is in range.
         if(inHazard&&hasKiteAim&&!hasEnemy&&navMode!=NavCombatOnly){
             aimX=kiteAimX;aimY=kiteAimY;
             intent=2;
@@ -1780,15 +2038,26 @@ struct Logic {
             return;
         }
 
-        // Priority 1: Looting (yields highest priority to Pick My Loot / external auto-looter).
+        // Priority 1: Combat — Attack nearby Monsters first (Unique -> Rare -> Magic -> Normal, Entangle + Vines).
+        if(hasEnemy){
+            intent=1;
+            if(inHazard)status="Kiting out of ground effect";
+            else if(needKite)status=(aimTier==0)?"Kiting Unique / Boss":(aimTier==1)?"Kiting Rare":"Kiting & casting";
+            else if(combatStrafe)status=(aimTier==0)?"Strafing Unique / Boss":(aimTier==1)?"Strafing Rare":"Strafing & casting";
+            else status=(aimTier==0)?"Focusing Unique / Boss":(aimTier==1)?"Focusing Rare":(aimTier==2)?"Focusing Magic":"Engaging target";
+            return;
+        }
+
+        // Priority 2: Looting — Yield to Pick My Loot for filter-visible ground drops.
         if(lootYieldEnabled&&(lootWaitActive||hostAutoActive)){
             intent=4;
             status="Waiting for Pick My Loot";
             return;
         }
 
-        // Priority 2: World Interactions (Chests, Rare Supplies, Shrines, Effigies, Pots, etc.).
-        if(interactEnabled&&chooseInteract(now)){
+        // Priority 3: World Interactions & Endgame Mechanics
+        // (Essences, Shrines, Chests/Supplies, Effigies, Expedition, Breach, Ritual, Delirium, Abyss, Incursion).
+        if(chooseInteract(now)){
             bool interactValid=true;
             if(interactNeedsRoute&&route){
                 if(goalKind!=GoalInteract||dist(goal,interactApproach)>4*4){
@@ -1813,23 +2082,22 @@ struct Logic {
             if(interactValid){
                 intent=3;
                 switch(interactKind){
-                    case InteractShrine:  status="Activating Shrine"; break;
-                    case InteractChest:   status="Opening Chest / Supplies"; break;
-                    case InteractPot:     status="Breaking Pot / Urn"; break;
-                    case InteractSpecial: status="Activating Effigy / Special"; break;
-                    default:              status="Interacting"; break;
+                    case InteractShrine:   status="Activating Shrine"; break;
+                    case InteractChest:    status="Opening Chest / Supplies"; break;
+                    case InteractEssence:  status="Releasing Essence"; break;
+                    case InteractSpecial:  status="Activating Effigy / Special"; break;
+                    case InteractMechanic: status="Activating Endgame Mechanic"; break;
+                    case InteractWalkOver: status="Triggering Breach / Delirium / Abyss"; break;
+                    default:               status="Interacting"; break;
                 }
                 return;
             }
         }
 
-        // Priority 3a: Walker Combat (Unique -> Rare -> Magic -> Normal, simultaneous Entangle move+cast).
-        if(hasEnemy){
-            intent=1;
-            if(inHazard)status="Kiting out of ground effect";
-            else if(needKite)status=(aimTier==0)?"Kiting Unique / Boss":(aimTier==1)?"Kiting Rare":"Kiting & casting";
-            else if(combatStrafe)status=(aimTier==0)?"Strafing Unique / Boss":(aimTier==1)?"Strafing Rare":"Strafing & casting";
-            else status=(aimTier==0)?"Focusing Unique / Boss":(aimTier==1)?"Focusing Rare":(aimTier==2)?"Focusing Magic":"Engaging target";
+        // Priority 3b: Expedition optimal explosive placement & detonation (once nearby monsters & loot are clear).
+        if(prepareExpeditionStep()){
+            intent=5;
+            status=(expAction==1)?"Expedition: placing optimal charge":"Expedition: detonating charges";
             return;
         }
 
