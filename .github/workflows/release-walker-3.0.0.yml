@@ -1,0 +1,25 @@
+name: Publish Walker 3.0.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-3.0.0.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo 'e2ce05932b86a4200f553e0af4ddf00eaf23b2c2004aacfc22605c780d82ebde  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo '0e575dfd9c05d4832b28cac78cac7a6f6c91893a2601ec5f284114910a1820b4  Walker.dll' | sha256sum -c -
+          gh release create v3.0.0 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 3.0.0' --notes 'Walker 3.0.0 brings major memory-reading and performance optimizations via POEFixer SDK v6: (1) per-entity generation-stamped metadata cache (EntityMetaCache) eliminates repeat cross-ABI read_string / read_minimap_icon / read_mods / read_ground_effect calls across ticks; (2) trims distant and behind-wall Normal/Magic monster buff & Life reads while preserving full live verification on shootable combat targets, Bosses, and Essence rares; (3) self-calibrated local SnapshotAbi::world_to_screen_matrix projection (zero ABI calls for entities, hazards, and 164 range-ring vertices) plus off-screen memory detection for high-value Chests, Supplies, Shrines, and mechanics up to 150c; (4) dedicated Win32 background scan & A* pathing worker thread (~60Hz active) publishing immutable PublishedFrame snapshots via SRWLOCK so DrawUI() renders and sends input with zero frame stall (toggleable in Settings, with Perf telemetry in Diagnostics). Close POEFixer and update via Plugins -> Plugin Manager / Add from GitHub, or extract Walker.zip beside Fixer.exe. Confirm WALKER 3.0.0 in Settings.'

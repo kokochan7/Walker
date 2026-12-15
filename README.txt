@@ -1,4 +1,32 @@
-Walker 2.9.2     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 3.0.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 3.0.0
+- Per-Entity Metadata Cache (Zero Repeat Static Reads):
+  * Adds a fixed-size, generation-stamped open-addressed EntityMetaCache (1024 slots)
+    keyed by (id, address, path_addr, minimap_icon, mods) cleared in O(1) on area change.
+  * Caches path classifications, MinimapIcon dat rows, ModsAbi rarity, GroundEffect
+    type/radius, Expedition marker weights, and non-combat monster paths so static
+    entities perform zero repeat cross-ABI read_string / read_mods / read_minimap_icon
+    calls across 60 Hz scans (even with wide sleeping-entity scanning enabled).
+- Trimmed Distant & Behind-Wall Monster Component / Buff Reads:
+  * Skips expensive enumerate_buffs and redundant read_life ABI calls on distant
+    Normal/Magic monsters outside combat radius or blocked behind walls, while keeping
+    full live verification on shootable combat targets, Bosses, and Rare Essence targets.
+- Self-Calibrated Local Matrix Projection & Off-Screen Memory Detection:
+  * Auto-calibrates SnapshotAbi::world_to_screen_matrix (DirectX row-vector v*M or
+    column-vector M*v) against RenderService::world_to_screen with automatic ABI fallback,
+    projecting all entity coordinates, hazards, waypoints, and 164 range-ring vertices
+    per frame in pure local float math (zero ABI calls).
+  * Removes the unnecessary on-screen gate on high-value Chests, Supplies, Shrines, and
+    mechanics up to 150 cells: Walker detects and routes to them directly from memory
+    even off-screen, while still waiting for direct on-screen projection before clicking.
+- Background Scan & Pathing Worker Thread:
+  * Offloads entity scanning, component/memory reads, and A* pathfinding onto a dedicated
+    Win32 background thread (~60 Hz active / ~12.5 Hz standby, auto-idles when inactive)
+    publishing immutable PublishedFrame snapshots via SRWLOCK so DrawUI() only renders
+    and dispatches SendInput with zero render-thread stall.
+  * Toggleable in Settings -> Navigation & Exploration ("Background scan worker thread",
+    ON by default, persisted in Walker.ini) with live Perf telemetry in Diagnostics.
 
 What's new in 2.9.2
 - Completely Stopped Clicking Vases & Breakable Clutter:
@@ -238,7 +266,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.9.2 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.0 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

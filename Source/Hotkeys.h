@@ -193,6 +193,7 @@ struct WalkerConfig {
     bool mechIncursion=true;        // interact with Incursion / Vaal Temple devices & caches
 
     bool endgameOnly=false;
+    bool backgroundWorker=true;     // offload entity scanning & A* pathfinding to background worker thread
     bool holdToMove=true;           // smooth continuous move-key hold in Click-to-Move mode
     bool waitForCast=true;          // respect SDK ActorAction casting flag (tap-cast mode)
     bool preview=true;
@@ -276,6 +277,7 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"MechAbyss",mechAbyss?1:0);
         ok&=Hotkeys::writeInt(file,L"MechIncursion",mechIncursion?1:0);
         ok&=Hotkeys::writeInt(file,L"EndgameOnly",endgameOnly?1:0);
+        ok&=Hotkeys::writeInt(file,L"BackgroundWorker",backgroundWorker?1:0);
         ok&=Hotkeys::writeInt(file,L"HoldToMove",holdToMove?1:0);
         ok&=Hotkeys::writeInt(file,L"WaitForCast",waitForCast?1:0);
         ok&=Hotkeys::writeInt(file,L"Preview",preview?1:0);
@@ -336,6 +338,7 @@ struct WalkerConfig {
         mechAbyss         =GetPrivateProfileIntW(L"Walker",L"MechAbyss",mechAbyss?1:0,file)!=0;
         mechIncursion     =GetPrivateProfileIntW(L"Walker",L"MechIncursion",mechIncursion?1:0,file)!=0;
         endgameOnly       =GetPrivateProfileIntW(L"Walker",L"EndgameOnly",endgameOnly?1:0,file)!=0;
+        backgroundWorker  =GetPrivateProfileIntW(L"Walker",L"BackgroundWorker",backgroundWorker?1:0,file)!=0;
         holdToMove        =GetPrivateProfileIntW(L"Walker",L"HoldToMove",holdToMove?1:0,file)!=0;
         waitForCast       =GetPrivateProfileIntW(L"Walker",L"WaitForCast",waitForCast?1:0,file)!=0;
         preview           =GetPrivateProfileIntW(L"Walker",L"Preview",preview?1:0,file)!=0;

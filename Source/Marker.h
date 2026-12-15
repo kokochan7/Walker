@@ -21,11 +21,11 @@ static bool marker(ImGuiContext* g,float x,float y,ImU32 color){
 }
 
 // Draw live planned A* route and destination pin on the Large Map or Minimap
-// via RenderService::grid_to_large_map / grid_to_mini_map.
-static void drawMapRoute(const Logic& b){
-    if(!b.h||!b.inMap||!b.route||b.route->pathCount()<2)return;
-    bool useLarge=b.snap.large_map.is_visible!=0&&b.h->render.grid_to_large_map!=nullptr;
-    bool useMini=!useLarge&&b.snap.mini_map.is_visible!=0&&b.h->render.grid_to_mini_map!=nullptr;
+// via RenderService::grid_to_large_map / grid_to_mini_map using published route points.
+static void drawMapRoute(const PublishedFrame& b,const HostAbi* h){
+    if(!h||!b.inMap||b.nRoutePts<2)return;
+    bool useLarge=b.snap.large_map.is_visible!=0&&h->render.grid_to_large_map!=nullptr;
+    bool useMini=!useLarge&&b.snap.mini_map.is_visible!=0&&h->render.grid_to_mini_map!=nullptr;
     if(!useLarge&&!useMini)return;
 
     ImGuiContext* g=ImGui::GetCurrentContext();
@@ -33,31 +33,26 @@ static void drawMapRoute(const Logic& b){
     ImDrawList* dl=ImGui::GetBackgroundDrawList();
     if(!dl)return;
 
-    auto proj=[&](Cell c,float& sx,float& sy)->bool{
-        float z=b.terrainZ(c);
+    auto proj=[&](Cell c,float z,float& sx,float& sy)->bool{
         return useLarge?
-            (b.h->render.grid_to_large_map((float)c.x,(float)c.y,z,&sx,&sy)!=0):
-            (b.h->render.grid_to_mini_map((float)c.x,(float)c.y,z,&sx,&sy)!=0);
+            (h->render.grid_to_large_map((float)c.x,(float)c.y,z,&sx,&sy)!=0):
+            (h->render.grid_to_mini_map((float)c.x,(float)c.y,z,&sx,&sy)!=0);
     };
 
-    const int n=b.route->pathCount();
-    const int startIdx=low(b.route->index,n-1);
-    const int stride=high(1,startIdx/48);
     const ImU32 routeCol=b.goalKind==GoalFrontier?IM_COL32(110,195,255,190):IM_COL32(98,231,203,220);
 
     bool hasPrev=false;
     float px=0,py=0;
-    for(int i=startIdx;i>=0;i-=stride){
+    for(int i=0;i<b.nRoutePts;++i){
         float sx=0,sy=0;
-        if(proj(b.route->pathCell(i),sx,sy)){
+        if(proj(b.routePts[i].p,b.routePts[i].z,sx,sy)){
             if(hasPrev)dl->AddLine({px,py},{sx,sy},routeCol,useLarge?2.2f:1.6f);
             px=sx;py=sy;hasPrev=true;
         }else hasPrev=false;
-        if(i>0&&i<stride)i=stride;
     }
 
     float gx=0,gy=0;
-    if(b.hasGoal&&proj(b.goal,gx,gy)){
+    if(b.hasGoal&&proj(b.goal,b.goalZ,gx,gy)){
         float r=useLarge?7.f:5.f;
         ImU32 pinCol=b.goalKind==GoalFrontier?IM_COL32(110,195,255,255):IM_COL32(255,176,78,255);
         dl->AddQuadFilled({gx,gy-r},{gx+r,gy},{gx,gy+r},{gx-r,gy},pinCol);
@@ -78,9 +73,10 @@ static void formatRangeLabel(char (&out)[32],const char* prefix,int cells){
 }
 
 // Draw toggleable world-space isometric ground rings showing exact cell radii around the player
-// for Combat range, Kiting spacing, and Auto-Interact range.
-static void drawRangeRings(const Logic& b){
-    if(!b.h||!b.h->render.world_to_screen||!b.snap.player.is_valid)return;
+// for Combat range, Kiting spacing, and Auto-Interact range (local matrix projection: zero ABI calls!).
+static void drawRangeRings(const PublishedFrame& b,const HostAbi* h){
+    if(!h||!b.snap.player.is_valid)return;
+    if(b.localProjMode==0&&!h->render.world_to_screen)return;
     ImGuiContext* g=ImGui::GetCurrentContext();
     if(!g||!g->WithinFrameScope)return;
     ImDrawList* dl=ImGui::GetBackgroundDrawList();
@@ -108,7 +104,7 @@ static void drawRangeRings(const Logic& b){
 
         for(int i=0;i<kSegs;++i){
             float sx=0,sy=0;
-            if(b.h->render.world_to_screen(px+kCos[i]*rWorld,py+kSin[i]*rWorld,pz,&sx,&sy)){
+            if(b.worldToScreenFast(h,px+kCos[i]*rWorld,py+kSin[i]*rWorld,pz,sx,sy)){
                 if(hasPrev)dl->AddLine({prevX,prevY},{sx,sy},lineCol,1.6f);
                 if(!hasFirst){firstX=sx;firstY=sy;hasFirst=true;}
                 prevX=sx;prevY=sy;hasPrev=true;
@@ -121,7 +117,7 @@ static void drawRangeRings(const Logic& b){
         }
 
         float lx=0,ly=0;
-        if(b.h->render.world_to_screen(px+cosf(labelAngle)*rWorld,py+sinf(labelAngle)*rWorld,pz,&lx,&ly)){
+        if(b.worldToScreenFast(h,px+cosf(labelAngle)*rWorld,py+sinf(labelAngle)*rWorld,pz,lx,ly)){
             char lbl[32]={};
             formatRangeLabel(lbl,name,cells);
             dl->AddText({lx+5.f,ly-7.f},IM_COL32(0,0,0,220),lbl);
@@ -143,19 +139,19 @@ static void drawRangeRings(const Logic& b){
 }
 
 // Draw detected Ground Effect hazard rings, kiting vector, and target crosshair.
-static void drawWorldMarker(ImGuiContext* g,const Logic& b){
+static void drawWorldMarker(ImGuiContext* g,const PublishedFrame& b,const HostAbi* h){
     if(!g||!g->WithinFrameScope)return;
     ImDrawList* dl=ImGui::GetBackgroundDrawList();
 
     // 1. Visual warning rings for detected Ground Effect / Delirium Bomb hazards.
-    if(dl&&b.avoidGroundEffects&&b.nHazard>0&&b.h&&b.h->render.world_to_screen){
+    if(dl&&b.avoidGroundEffects&&b.nHazard>0&&h&&(b.localProjMode!=0||h->render.world_to_screen)){
         float scale=(b.cachedScale>=1.f&&b.cachedScale<50.f)?b.cachedScale:10.87f;
         for(int i=0;i<b.nHazard;++i){
             const auto& hz=b.hazards[i];
             float cx=0,cy=0,ex=0,ey=0;
-            if(!b.h->render.world_to_screen(hz.wx,hz.wy,hz.wz,&cx,&cy))continue;
+            if(!b.worldToScreenFast(h,hz.wx,hz.wy,hz.wz,cx,cy))continue;
             float rPx=38.f;
-            if(b.h->render.world_to_screen(hz.wx+hz.radius*scale,hz.wy,hz.wz,&ex,&ey)){
+            if(b.worldToScreenFast(h,hz.wx+hz.radius*scale,hz.wy,hz.wz,ex,ey)){
                 float d=sqrtf((ex-cx)*(ex-cx)+(ey-cy)*(ey-cy));
                 if(d>=14.f&&d<=240.f)rPx=d;
             }
@@ -199,10 +195,10 @@ static void drawWorldMarker(ImGuiContext* g,const Logic& b){
 
 // Compact live HUD window using POEFixer 366+ InfoWindow (native gear menu, lock,
 // detachable out-of-game placement, host-persisted position) with plain ImGui fallback.
-static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool armed,
+static void drawHudWindow(void* pluginToken,const PublishedFrame& b,const HostAbi* h,bool* showHud,bool armed,
                           bool running,bool toggleMode,bool toggledOn,bool recentlyDodged,
                           const char* holdReason,const char* runKeyName,const char* moveTag=nullptr){
-    if(!showHud||!*showHud||!b.h)return;
+    if(!showHud||!*showHud||!h)return;
     const int flags=ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoNav;
     bool hostBegan=false,plainBegan=false,visible=false;
     uint8_t open8=1;
@@ -221,7 +217,7 @@ static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool ar
         desc.legacy_collapsed=-1;
         InfoWindowFrameAbi frame{};
         frame.size_bytes=(uint32_t)sizeof(frame);
-        hostBegan=b.h->info_window_begin(pluginToken,&desc,&open8,&frame)!=0;
+        hostBegan=h->info_window_begin(pluginToken,&desc,&open8,&frame)!=0;
         visible=hostBegan&&frame.visible!=0;
     }else{
         ImGui::SetNextWindowPos({24.f,120.f},ImGuiCond_FirstUseEver);
@@ -274,7 +270,7 @@ static void drawHudWindow(void* pluginToken,const Logic& b,bool* showHud,bool ar
     }
 
     if(hostBegan){
-        b.h->info_window_end(pluginToken);
+        h->info_window_end(pluginToken);
         if(open8==0)*showHud=false;
     }else if(plainBegan){
         ImGui::End();

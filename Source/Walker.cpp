@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.9.2";
+static constexpr char version[]="3.0.0";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -429,11 +429,65 @@ struct InputDriver {
     }
 };
 
+struct InteractCmd {
+    uint8_t kind; // 1=recordInteractAttempt, 2=ignoreInteract
+    unsigned id;
+    bool highVal;
+    U64 atMs;
+    U64 durMs;
+};
+
+struct WorkerCommands {
+    static constexpr int kMaxIntCmd=16;
+    uint64_t seq=0;
+    bool configDirty=false;
+    WalkerConfig cfgCopy{};
+    bool needReload=false;
+    bool needReset=false;
+    bool needRecoverStall=false;
+    bool needAckDodge=false;
+    U64 ackDodgeAt=0;
+    bool needExtendLoot=false;
+    U64 extendLootAt=0;
+    int expAdvanceCount=0;
+    bool needExpDetonated=false;
+    InteractCmd intCmds[kMaxIntCmd]={};
+    int nIntCmd=0;
+
+    bool any()const{
+        return configDirty||needReload||needReset||needRecoverStall||needAckDodge||
+               needExtendLoot||expAdvanceCount>0||needExpDetonated||nIntCmd>0;
+    }
+    void clear(){
+        configDirty=needReload=needReset=needRecoverStall=needAckDodge=needExtendLoot=needExpDetonated=false;
+        expAdvanceCount=0;nIntCmd=0;
+    }
+};
+
 struct Walker final : PluginV6 {
     Logic b{};
     WalkerConfig cfg{};
     Hotkeys bind{};
     InputDriver input{};
+
+    // Background scan/pathing worker & published immutable snapshot for render/input thread
+    SRWLOCK_ABI lock{};
+    PublishedFrame sharedFrame{};
+    PublishedFrame view{};
+    WorkerCommands cmd{};
+    HANDLE workerThread=nullptr;
+    HANDLE wakeEvent=nullptr;
+    bool workerRunning=false;
+    volatile int stopFlag=0;
+    volatile int wantRunFlag=0;
+    volatile int areaDirtyFlag=0;
+    volatile U64 heartbeatMs=0;
+    uint64_t publishSeq=0;
+    uint64_t workerAckSeq=0;
+    uint64_t sentExpCmdSeq=0;
+    unsigned workerTicks=0;
+    U64 workerLastMs=0;
+    U64 lastAreaCounter=0;
 
     ImGuiContext* gui=nullptr;
     ImGuiContext* settingsGui=nullptr;
@@ -466,6 +520,10 @@ struct Walker final : PluginV6 {
     int secondaryCastHead=0;
     unsigned stallCount=0,dodgeCount=0,interactCount=0;
 
+    Walker(){
+        InitializeSRWLock(&lock);
+    }
+
     void clearSecondaryHistory(){
         for(int i=0;i<kMaxSecTargets;++i)secondaryCastIds[i]=0;
         secondaryCastHead=0;
@@ -482,11 +540,11 @@ struct Walker final : PluginV6 {
     }
     bool canCastSecondaryOnTarget(U64 now)const{
         if(cfg.secondary<=0)return false;
-        if(!b.isSkillSlotReady(cfg.secondarySlot))return false;
+        if(!view.isSkillSlotReady(cfg.secondarySlot))return false;
         if(now<nextSecondaryAt)return false;
         if(cfg.secondaryRareBossOnly){
-            if(b.aimTier>1)return false; // Only Rare (1) or Unique/Boss (0) — never white/magic!
-            if(!b.aimId||hasSecondaryCastOn(b.aimId))return false; // Cast once per target!
+            if(view.aimTier>1)return false; // Only Rare (1) or Unique/Boss (0) — never white/magic!
+            if(!view.aimId||hasSecondaryCastOn(view.aimId))return false; // Cast once per target!
         }
         return true;
     }
@@ -502,42 +560,297 @@ struct Walker final : PluginV6 {
         if(b.sdkHasEntityScanFlags)b.h->set_entity_scan_flags(this,wantWide?PSDK_SCAN_INCLUDE_SLEEPING:0u);
     }
 
+    void applyLogicConfig(const WalkerConfig& c){
+        b.radius=c.radius;
+        b.look=(c.inputMode==MoveWasd)?low(c.look,18):c.look;
+        b.navMode=c.navMode;
+        b.endgameOnly=c.endgameOnly;
+        b.kiteEnabled=c.kiteEnabled;
+        b.kiteAlwaysStrafe=c.kiteAlwaysStrafe;
+        b.kiteRange=c.kiteRange;
+        b.entangleLead=c.entangleLead;
+        b.avoidGroundEffects=c.avoidGroundEffects;
+        b.dodgeEnabled=c.dodgeEnabled;
+        b.dodgeDamagePct=c.dodgeDamagePct;
+        b.dodgeOnHazard=c.dodgeOnHazard;
+        b.dodgeOnThreat=c.dodgeOnThreat;
+        b.lootYieldEnabled=c.lootYieldEnabled;
+        b.lootRange=c.lootRange;
+        b.lootWaitMs=c.lootWaitMs;
+        b.interactEnabled=c.interactEnabled;
+        b.interactRange=c.interactRange;
+        b.interactScreenRare=c.interactScreenRare;
+        b.interactShrines=c.interactShrines;
+        b.interactChests=c.interactChests;
+        b.interactSpecial=c.interactSpecial;
+        b.mechEssence=c.mechEssence;
+        b.mechExpedition=c.mechExpedition;
+        b.expeditionCharges=c.expeditionCharges;
+        b.mechBreach=c.mechBreach;
+        b.mechRitual=c.mechRitual;
+        b.mechDelirium=c.mechDelirium;
+        b.mechAbyss=c.mechAbyss;
+        b.mechIncursion=c.mechIncursion;
+    }
+
     void syncLogicConfig(){
-        b.radius=cfg.radius;
-        b.look=(cfg.inputMode==MoveWasd)?low(cfg.look,18):cfg.look;
-        b.navMode=cfg.navMode;
-        b.endgameOnly=cfg.endgameOnly;
-        b.kiteEnabled=cfg.kiteEnabled;
-        b.kiteAlwaysStrafe=cfg.kiteAlwaysStrafe;
-        b.kiteRange=cfg.kiteRange;
-        b.entangleLead=cfg.entangleLead;
-        b.avoidGroundEffects=cfg.avoidGroundEffects;
-        b.dodgeEnabled=cfg.dodgeEnabled;
-        b.dodgeDamagePct=cfg.dodgeDamagePct;
-        b.dodgeOnHazard=cfg.dodgeOnHazard;
-        b.dodgeOnThreat=cfg.dodgeOnThreat;
-        b.lootYieldEnabled=cfg.lootYieldEnabled;
-        b.lootRange=cfg.lootRange;
-        b.lootWaitMs=cfg.lootWaitMs;
-        b.interactEnabled=cfg.interactEnabled;
-        b.interactRange=cfg.interactRange;
-        b.interactScreenRare=cfg.interactScreenRare;
-        b.interactShrines=cfg.interactShrines;
-        b.interactChests=cfg.interactChests;
-        b.interactSpecial=cfg.interactSpecial;
-        b.mechEssence=cfg.mechEssence;
-        b.mechExpedition=cfg.mechExpedition;
-        b.expeditionCharges=cfg.expeditionCharges;
-        b.mechBreach=cfg.mechBreach;
-        b.mechRitual=cfg.mechRitual;
-        b.mechDelirium=cfg.mechDelirium;
-        b.mechAbyss=cfg.mechAbyss;
-        b.mechIncursion=cfg.mechIncursion;
+        if(workerRunning){
+            AcquireSRWLockExclusive(&lock);
+            cmd.cfgCopy=cfg;
+            cmd.configDirty=true;
+            ++cmd.seq;
+            ReleaseSRWLockExclusive(&lock);
+            if(wakeEvent)SetEvent(wakeEvent);
+            return;
+        }
+        applyLogicConfig(cfg);
+    }
+
+    void applyCommandsToLogic(const WorkerCommands& c){
+        if(c.configDirty)applyLogicConfig(c.cfgCopy);
+        if(c.needReload){
+            b.reset();
+            b.targets.load(dir);
+            b.status=b.targets.altRadarLoaded?"Ready (AltRadar rules loaded)":"Ready (built-in & SDK room rules)";
+        }else if(c.needReset){
+            b.reset();
+        }
+        if(c.needAckDodge)b.acknowledgeDodge(c.ackDodgeAt);
+        if(c.needExtendLoot)b.extendLootWindow(c.extendLootAt);
+        if(c.needRecoverStall)b.recoverFromStall();
+        if(c.expAdvanceCount>0)b.expPlanPlaced+=c.expAdvanceCount;
+        if(c.needExpDetonated)b.expDetonated=true;
+        for(int i=0;i<c.nIntCmd;++i){
+            const auto& ic=c.intCmds[i];
+            if(ic.kind==1)b.recordInteractAttempt(ic.id,ic.atMs,ic.highVal);
+            else if(ic.kind==2)b.ignoreInteract(ic.id,ic.atMs,ic.durMs);
+        }
+    }
+
+    void publishCurrentFrame(U64 now){
+        PublishedFrame out{};
+        fillPublishedFrame(b,out,++publishSeq,workerAckSeq,now,workerTicks,workerLastMs);
+        AcquireSRWLockExclusive(&lock);
+        sharedFrame=out;
+        ReleaseSRWLockExclusive(&lock);
+    }
+
+    void postReset(){
+        if(workerRunning){
+            AcquireSRWLockExclusive(&lock);
+            cmd.needReset=true;
+            ++cmd.seq;
+            ReleaseSRWLockExclusive(&lock);
+            if(wakeEvent)SetEvent(wakeEvent);
+            return;
+        }
+        b.reset();
+    }
+
+    void postReload(){
+        input.releaseAll();
+        expPlaceStage=0;expNextActAt=0;expApproachAt=0;
+        clearSecondaryHistory();
+        if(workerRunning){
+            AcquireSRWLockExclusive(&lock);
+            cmd.cfgCopy=cfg;
+            cmd.configDirty=true;
+            cmd.needReload=true;
+            ++cmd.seq;
+            ReleaseSRWLockExclusive(&lock);
+            if(wakeEvent)SetEvent(wakeEvent);
+            return;
+        }
+        b.reset();
+        applyLogicConfig(cfg);
+        b.targets.load(dir);
+        b.status=b.targets.altRadarLoaded?"Ready (AltRadar rules loaded)":"Ready (built-in & SDK room rules)";
+        publishCurrentFrame(GetTickCount64());
+    }
+
+    void postAckDodge(U64 now){
+        if(workerRunning){
+            AcquireSRWLockExclusive(&lock);
+            cmd.needAckDodge=true;
+            cmd.ackDodgeAt=now;
+            ++cmd.seq;
+            ReleaseSRWLockExclusive(&lock);
+            if(wakeEvent)SetEvent(wakeEvent);
+            return;
+        }
+        b.acknowledgeDodge(now);
+    }
+
+    void postExtendLoot(U64 now){
+        if(workerRunning){
+            AcquireSRWLockExclusive(&lock);
+            cmd.needExtendLoot=true;
+            cmd.extendLootAt=now;
+            ++cmd.seq;
+            ReleaseSRWLockExclusive(&lock);
+            if(wakeEvent)SetEvent(wakeEvent);
+            return;
+        }
+        b.extendLootWindow(now);
+    }
+
+    void postInteractAttempt(unsigned id,U64 now,bool highVal){
+        if(workerRunning){
+            AcquireSRWLockExclusive(&lock);
+            if(cmd.nIntCmd<WorkerCommands::kMaxIntCmd)
+                cmd.intCmds[cmd.nIntCmd++]={1,id,highVal,now,0};
+            ++cmd.seq;
+            ReleaseSRWLockExclusive(&lock);
+            if(wakeEvent)SetEvent(wakeEvent);
+            return;
+        }
+        b.recordInteractAttempt(id,now,highVal);
+    }
+
+    void postInteractIgnore(unsigned id,U64 now,U64 durMs){
+        if(workerRunning){
+            AcquireSRWLockExclusive(&lock);
+            if(cmd.nIntCmd<WorkerCommands::kMaxIntCmd)
+                cmd.intCmds[cmd.nIntCmd++]={2,id,false,now,durMs};
+            ++cmd.seq;
+            ReleaseSRWLockExclusive(&lock);
+            if(wakeEvent)SetEvent(wakeEvent);
+            return;
+        }
+        b.ignoreInteract(id,now,durMs);
+    }
+
+    void postExpAdvance(){
+        if(workerRunning){
+            AcquireSRWLockExclusive(&lock);
+            cmd.expAdvanceCount++;
+            sentExpCmdSeq=++cmd.seq;
+            ReleaseSRWLockExclusive(&lock);
+            if(wakeEvent)SetEvent(wakeEvent);
+            return;
+        }
+        b.expPlanPlaced++;
+    }
+
+    void postExpDetonated(){
+        if(workerRunning){
+            AcquireSRWLockExclusive(&lock);
+            cmd.needExpDetonated=true;
+            sentExpCmdSeq=++cmd.seq;
+            ReleaseSRWLockExclusive(&lock);
+            if(wakeEvent)SetEvent(wakeEvent);
+            return;
+        }
+        b.expDetonated=true;
+    }
+
+    void postRecoverStall(){
+        if(workerRunning){
+            AcquireSRWLockExclusive(&lock);
+            cmd.needRecoverStall=true;
+            ++cmd.seq;
+            ReleaseSRWLockExclusive(&lock);
+            if(wakeEvent)SetEvent(wakeEvent);
+            return;
+        }
+        b.recoverFromStall();
+    }
+
+    static DWORD workerThreadProc(void* param){
+        auto* self=static_cast<Walker*>(param);
+        if(self)self->workerLoop();
+        return 0;
+    }
+
+    void workerLoop(){
+        while(!__atomic_load_n(&stopFlag,__ATOMIC_ACQUIRE)){
+            U64 now=GetTickCount64();
+            U64 beat=__atomic_load_n(&heartbeatMs,__ATOMIC_ACQUIRE);
+            bool wantRun=__atomic_load_n(&wantRunFlag,__ATOMIC_ACQUIRE)!=0;
+            bool hasAreaDirty=__atomic_exchange_n(&areaDirtyFlag,0,__ATOMIC_ACQ_REL)!=0;
+
+            WorkerCommands localCmd{};
+            uint64_t cmdSeqNow=0;
+            AcquireSRWLockExclusive(&lock);
+            localCmd=cmd;
+            cmdSeqNow=cmd.seq;
+            cmd.clear();
+            ReleaseSRWLockExclusive(&lock);
+
+            bool hasWork=hasAreaDirty||localCmd.any();
+            bool recentlyActive=(beat>0&&now>=beat&&now-beat<=500);
+            if(!hasWork&&!recentlyActive){
+                if(wakeEvent)WaitForSingleObject(wakeEvent,200u);
+                else Sleep(20u);
+                continue;
+            }
+
+            if(hasAreaDirty)b.areaDirty=true;
+            applyCommandsToLogic(localCmd);
+            workerAckSeq=cmdSeqNow;
+
+            U64 t0=GetTickCount64();
+            b.h->game.get_snapshot(&b.snap);
+            if(b.inMap&&(b.areaDirty||b.zone!=b.snap.area_change_counter)){
+                b.reset();
+            }
+            b.update(t0,wantRun);
+            if(wantRun&&b.intent==1)b.trackAttackProgress(t0);
+            else if(b.intent!=1)b.watchTargetId=0;
+            U64 t1=GetTickCount64();
+
+            ++workerTicks;
+            workerLastMs=(t1>=t0)?(t1-t0):0;
+            publishCurrentFrame(t1);
+
+            DWORD sleepMs=wantRun?16u:80u;
+            if(wakeEvent)WaitForSingleObject(wakeEvent,sleepMs);
+            else Sleep(sleepMs);
+        }
+    }
+
+    void startWorker(){
+        if(workerRunning||!b.h||!live)return;
+        __atomic_store_n(&stopFlag,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&heartbeatMs,GetTickCount64(),__ATOMIC_RELEASE);
+        if(!wakeEvent)wakeEvent=CreateEventW(nullptr,0,0,nullptr);
+        if(!wakeEvent)return;
+        DWORD tid=0;
+        workerThread=CreateThread(nullptr,0,workerThreadProc,this,0,&tid);
+        if(workerThread){
+            workerRunning=true;
+            SetEvent(wakeEvent);
+        }else{
+            CloseHandle(wakeEvent);
+            wakeEvent=nullptr;
+        }
+    }
+
+    void stopWorker(){
+        if(workerThread){
+            __atomic_store_n(&stopFlag,1,__ATOMIC_RELEASE);
+            if(wakeEvent)SetEvent(wakeEvent);
+            WaitForSingleObject(workerThread,3000u);
+            CloseHandle(workerThread);
+            workerThread=nullptr;
+        }
+        if(wakeEvent){
+            CloseHandle(wakeEvent);
+            wakeEvent=nullptr;
+        }
+        workerRunning=false;
+        AcquireSRWLockExclusive(&lock);
+        WorkerCommands rem=cmd;
+        workerAckSeq=cmd.seq;
+        cmd.clear();
+        ReleaseSRWLockExclusive(&lock);
+        if(live&&b.h&&rem.any())applyCommandsToLogic(rem);
     }
 
     void disarm(const char* why=nullptr){
         input.releaseAll();
         armed=false;toggledOn=false;runningNow=false;second=false;progressAt=0;
+        __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
         interactApproachId=0;interactApproachAt=0;interactStartAt=0;
         expPlaceStage=0;expNextActAt=0;expApproachAt=0;
         clearSecondaryHistory();
@@ -548,29 +861,20 @@ struct Walker final : PluginV6 {
     void pauseTick(const char* why){
         input.releaseAll();
         runningNow=false;
+        __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
         progressAt=0;
         interactApproachId=0;interactApproachAt=0;interactStartAt=0;
         expPlaceStage=0;expApproachAt=0;
         holdReason=why;
     }
 
-    void reload(){
-        input.releaseAll();
-        b.reset();
-        expPlaceStage=0;expNextActAt=0;expApproachAt=0;
-        clearSecondaryHistory();
-        syncLogicConfig();
-        b.targets.load(dir);
-        b.status=b.targets.altRadarLoaded?"Ready (AltRadar rules loaded)":"Ready (built-in & SDK room rules)";
-    }
-
     static void onAreaChangeEvent(void* ud){
         auto* self=static_cast<Walker*>(ud);
-        if(self)self->b.areaDirty=true;
+        if(self)__atomic_store_n(&self->areaDirtyFlag,1,__ATOMIC_RELEASE);
     }
     static void onGameDetachedEvent(void* ud){
         auto* self=static_cast<Walker*>(ud);
-        if(self)self->detachedFlag=1;
+        if(self)__atomic_store_n(&self->detachedFlag,1,__ATOMIC_RELEASE);
     }
 
     void subscribeEvents(){
@@ -588,12 +892,14 @@ struct Walker final : PluginV6 {
     void OnEnable(bool)override{
         if(gui)ImGui::SetCurrentContext(gui);
         if(!b.h)return;
+        stopWorker();
         if(!b.route)b.route=(Route*)calloc(1,sizeof(Route));
         if(!b.route){holdReason="Unable to reserve path memory";return;}
+        b.ensureMetaCache();
         b.detectCapabilities();
         bind.load(dir);
         cfg.load(dir);
-        syncLogicConfig();
+        applyLogicConfig(cfg);
         capture=0;note=nullptr;holdReason=nullptr;
         armed=true;toggledOn=false;prevRunDown=false;released=true;runningNow=false;
         live=true;lastLogicTick=stamp=stampAt=nextDodgeAt=lastDodgeAt=0;
@@ -601,21 +907,34 @@ struct Walker final : PluginV6 {
         nextInteractAt=interactApproachAt=interactStartAt=0;interactApproachId=0;
         expPlaceStage=0;expNextActAt=0;expApproachAt=0;
         clearSecondaryHistory();
-        detachedFlag=0;stallCount=dodgeCount=interactCount=0;
+        __atomic_store_n(&detachedFlag,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&areaDirtyFlag,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
+        stallCount=dodgeCount=interactCount=0;
+        workerTicks=0;workerLastMs=0;publishSeq=0;workerAckSeq=0;sentExpCmdSeq=0;lastAreaCounter=0;
+        AcquireSRWLockExclusive(&lock);
+        cmd=WorkerCommands{};
+        sharedFrame=PublishedFrame{};
+        ReleaseSRWLockExclusive(&lock);
+        view=PublishedFrame{};
         subscribeEvents();
-        reload();
+        postReload();
         syncEntityScanFlags();
-        b.logInfo("Walker 2.9.2 enabled");
+        if(cfg.backgroundWorker)startWorker();
+        b.logInfo("Walker 3.0.0 enabled");
     }
 
     void OnDisable()override{
+        unsubscribeEvents();
+        stopWorker();
         input.releaseAll();
         bool wasLive=live;
         live=false;toggledOn=false;runningNow=false;
+        __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
         syncEntityScanFlags();
-        unsubscribeEvents();
         if(wasLive)SaveSettings();
         b.reset();
+        b.freeMetaCache();
         free(b.route);b.route=nullptr;
     }
 
@@ -735,6 +1054,11 @@ struct Walker final : PluginV6 {
         if(!b.h){ImGui::TextUnformatted("Incompatible host. POEFixer SDK v6 required.");return;}
         if(!live){ImGui::TextUnformatted("Enable the plugin first.");return;}
 
+        PublishedFrame uiFrame{};
+        AcquireSRWLockExclusive(&lock);
+        uiFrame=sharedFrame;
+        ReleaseSRWLockExclusive(&lock);
+
         // --- Status & Control Card ---
         beginCard("##walkerStatus");
         char runLbl[16]={},stopLbl[16]={};
@@ -761,17 +1085,18 @@ struct Walker final : PluginV6 {
             ImGui::TextDisabled("Hold %s in game to run. Release to stop immediately. %s disarms.",runTxt,stopTxt);
         }
         ImGui::Text("Area: %s%s%s",
-            b.areaName[0]?b.areaName:(b.area[0]?b.area:"Not in playable area"),
-            b.area[0]?"  (":"", b.area[0]?b.area:"");
-        if(b.area[0]){ImGui::SameLine(0.f,0.f);ImGui::TextUnformatted(")");}
-        if(b.status)ImGui::Text("Status: %s",b.status);
+            uiFrame.areaName[0]?uiFrame.areaName:(uiFrame.area[0]?uiFrame.area:"Not in playable area"),
+            uiFrame.area[0]?"  (":"", uiFrame.area[0]?uiFrame.area:"");
+        if(uiFrame.area[0]){ImGui::SameLine(0.f,0.f);ImGui::TextUnformatted(")");}
+        if(uiFrame.status)ImGui::Text("Status: %s",uiFrame.status);
         if(holdReason&&armed)ImGui::TextColored({1,.74f,.32f,1},"Paused: %s",holdReason);
-        if(b.hasGoal)ImGui::Text("Goal: %s  (%d, %d)",b.goalLabel(),b.goal.x,b.goal.y);
+        if(uiFrame.hasGoal)ImGui::Text("Goal: %s  (%d, %d)",uiFrame.goalLabel(),uiFrame.goal.x,uiFrame.goal.y);
         endCard();
         ImGui::Spacing();
 
         // --- Tier 1 & 4: Combat & Skills Card ---
         bool changed=false;
+        bool workerToggled=false;
         beginCard("##walkerCombat");
         ImGui::TextColored({.38f,.91f,.75f,1},"Tier 1 & 4: Combat & Skills (Close <=38c / Boss first, Stragglers after Loot)");
         ImGui::Separator();
@@ -847,7 +1172,7 @@ struct Walker final : PluginV6 {
         changed|=ImGui::Checkbox("Auto-interact with nearby objects when in range###interactOn",&cfg.interactEnabled);
         if(cfg.interactEnabled){
             changed|=ImGui::SliderInt("Interact range###interactRange",&cfg.interactRange,10,150,"%d cells");
-            changed|=ImGui::Checkbox("Always open on-screen Magic/Rare Chests, Supplies & Shrines###intScreenRare",&cfg.interactScreenRare);
+            changed|=ImGui::Checkbox("Auto-detect distant Magic/Rare Chests, Supplies & Shrines from memory (up to 150c)###intScreenRare",&cfg.interactScreenRare);
             changed|=ImGui::Checkbox("Shrines###intShrine",&cfg.interactShrines);
             ImGui::SameLine(0.f,16.f);
             changed|=ImGui::Checkbox("Chests, Strongboxes & Supplies###intChest",&cfg.interactChests);
@@ -921,7 +1246,11 @@ struct Walker final : PluginV6 {
         }
         changed|=ImGui::SliderInt("Path look ahead###look",&cfg.look,8,48,"%d cells");
         changed|=ImGui::Checkbox("Restrict to endgame maps only (Map*)###endgameOnly",&cfg.endgameOnly);
-        if(ImGui::Button("Reload rules & reset route###reload")){reload();}
+        if(ImGui::Checkbox("Background scan worker thread (offload scanning & A* from render FPS)###bgWorker",&cfg.backgroundWorker)){
+            changed=true;
+            workerToggled=true;
+        }
+        if(ImGui::Button("Reload rules & reset route###reload")){postReload();}
         endCard();
         ImGui::Spacing();
 
@@ -944,61 +1273,66 @@ struct Walker final : PluginV6 {
         if(ImGui::CollapsingHeader("Diagnostics & SDK Telemetry###diag")){
             beginCard("##walkerDiag");
             char castCh=input.heldCastKey?(char)input.heldCastKey:'-';
-            const char* tierTxt=(b.aimTier==0)?"Unique":(b.aimTier==1)?"Rare":(b.aimTier==2)?"Magic":"Normal";
+            const char* tierTxt=(uiFrame.aimTier==0)?"Unique":(uiFrame.aimTier==1)?"Rare":(uiFrame.aimTier==2)?"Magic":"Normal";
             ImGui::Text("Mode: %s / %s  WASD=[%s]  heldCast=[%c]  sent=%u  dodges=%u  interacts=%u  stalls=%u",
                 cfg.toggleMode?"Toggle":"Hold",
                 cfg.inputMode==MoveWasd?"WASD":"Click-to-Move",
                 input.heldWasdMask?InputDriver::wasdLabel(input.heldWasdMask):"-",
                 castCh,input.sentCount,dodgeCount,interactCount,stallCount);
+            ImGui::Text("Perf: Worker=%s (%u ticks, %llums)  MetaCache=%u hits/%u misses  Proj=%s (%u local/%u ABI)",
+                workerRunning?"ON":"sync",uiFrame.workerTicks,(unsigned long long)uiFrame.workerLastMs,
+                uiFrame.metaCacheHits,uiFrame.metaCacheMisses,
+                uiFrame.localProjMode==1?"Matrix(vM)":(uiFrame.localProjMode==2?"Matrix(Mv)":"ABI"),
+                uiFrame.localProjCalls,uiFrame.abiProjCalls);
             ImGui::Text("Priority: focus=%s  loot=%d (picked=%u, yield=%s)  nearbyInt=%d  exp=%d/%d  bossLock=%s  densePack=%d",
-                b.intent==1?tierTxt:"-",
-                b.nearbyLootCount,b.lootPickedCount,b.lootWaitActive?"YES":"no",
-                b.nInteract,b.expPlanPlaced,b.expPlanCount,b.bossCheckpointReached?"YES":"no",b.densePackCount);
+                uiFrame.intent==1?tierTxt:"-",
+                uiFrame.nearbyLootCount,uiFrame.lootPickedCount,uiFrame.lootWaitActive?"YES":"no",
+                uiFrame.nInteract,uiFrame.expPlanPlaced,uiFrame.expPlanCount,uiFrame.bossCheckpointReached?"YES":"no",uiFrame.densePackCount);
             ImGui::Text("Evasion: hazards=%d (inHazard=%s)  kite=%s  threat=%s  burst=%d%%",
-                b.nHazard,b.inHazard?"YES":"no",
-                b.needKite?"RETREAT":(b.combatStrafe?"STRAFE":"no"),
-                b.incomingThreat?"YES":"no",b.damageBurstPct);
+                uiFrame.nHazard,uiFrame.inHazard?"YES":"no",
+                uiFrame.needKite?"RETREAT":(uiFrame.combatStrafe?"STRAFE":"no"),
+                uiFrame.incomingThreat?"YES":"no",uiFrame.damageBurstPct);
             ImGui::Text("SDK v6 Services: Rooms=%s  GroundEffect=%s  ActorAction=%s  Pathfinding=%s  HeightGrid=%s",
-                b.sdkHasRooms?"ON":"off",b.sdkHasGroundEffect?"ON":"off",
-                b.sdkHasActorAction?"ON":"off",b.sdkHasPathfinding?"ON":"off",
-                b.sdkHasHeightGrid?"ON":"off");
+                uiFrame.sdkHasRooms?"ON":"off",uiFrame.sdkHasGroundEffect?"ON":"off",
+                uiFrame.sdkHasActorAction?"ON":"off",uiFrame.sdkHasPathfinding?"ON":"off",
+                uiFrame.sdkHasHeightGrid?"ON":"off");
             ImGui::Text("SDK Guards: HostAuto=%s (%s)  UiFind=%s  InfoWindow=%s  WideScan=%s",
-                b.sdkHasHostAuto?"ON":"off",b.hostAutoActive?"ACTIVE":"idle",
-                b.sdkHasUiFind?"ON":"off",b.sdkHasInfoWindow?"ON":"off",
-                (b.sdkHasOverlay||b.sdkHasEntityScanFlags)?"ON":"off");
+                uiFrame.sdkHasHostAuto?"ON":"off",uiFrame.hostAutoActive?"ACTIVE":"idle",
+                uiFrame.sdkHasUiFind?"ON":"off",uiFrame.sdkHasInfoWindow?"ON":"off",
+                (uiFrame.sdkHasOverlay||uiFrame.sdkHasEntityScanFlags)?"ON":"off");
             ImGui::Text("Rules: AltRadar=%d tiles  RoomRules=%d  |  AreaRooms=%d (%d boss)  Tiles=%d (%d boss)",
-                b.targets.count,b.targets.roomCount,b.roomsTotal,b.roomsMatched,b.tiles,b.matched);
+                uiFrame.targetsCount,uiFrame.targetsRoomCount,uiFrame.roomsTotal,uiFrame.roomsMatched,uiFrame.tiles,uiFrame.matched);
             ImGui::Text("Player: grid=(%d,%d)  anim=%d  casting=%s  moving=%s  pathNodes=%d  barSkills=%d",
-                b.player.x,b.player.y,b.playerAnimId,
-                b.playerUsingAbility?"yes":"no",b.playerMoving?"yes":"no",
-                b.gamePathNodes,b.barSkillCount);
+                uiFrame.player.x,uiFrame.player.y,uiFrame.playerAnimId,
+                uiFrame.playerUsingAbility?"yes":"no",uiFrame.playerMoving?"yes":"no",
+                uiFrame.gamePathNodes,uiFrame.barSkillCount);
             ImGui::Text("Route: state=%d  mode=%s  nodes=%d",
-                b.route?b.route->state:0,
-                (b.route&&b.route->coarseMode)?"2x2-coarse":"1x1-fine",
-                b.route?b.route->pathCount():0);
-            if(b.nHazard>0){
+                uiFrame.routeState,
+                uiFrame.routeCoarseMode?"2x2-coarse":"1x1-fine",
+                uiFrame.routePathCount);
+            if(uiFrame.nHazard>0){
                 ImGui::Separator();
                 ImGui::TextDisabled("Active Hazards:");
-                for(int i=0;i<low(b.nHazard,6);++i){
-                    ImGui::Text("  %s at (%d,%d) r=%.0f",b.hazards[i].type,
-                        b.hazards[i].p.x,b.hazards[i].p.y,b.hazards[i].radius);
+                for(int i=0;i<low(uiFrame.nHazard,6);++i){
+                    ImGui::Text("  %s at (%d,%d) r=%.0f",uiFrame.hazards[i].type,
+                        uiFrame.hazards[i].p.x,uiFrame.hazards[i].p.y,uiFrame.hazards[i].radius);
                 }
             }
-            if(b.barSkillCount>0){
+            if(uiFrame.barSkillCount>0){
                 ImGui::Separator();
                 ImGui::TextDisabled("Skill Bar Slots:");
                 for(int i=0;i<16;++i){
-                    if(!b.barSlots[i].valid)continue;
+                    if(!uiFrame.barSlots[i].valid)continue;
                     ImGui::Text("  Slot %d: %s  [%s]",i,
-                        b.barSlots[i].name[0]?b.barSlots[i].name:"(unnamed)",
-                        b.isSkillSlotReady(i)?"ready":"cooldown/unusable");
+                        uiFrame.barSlots[i].name[0]?uiFrame.barSlots[i].name:"(unnamed)",
+                        uiFrame.isSkillSlotReady(i)?"ready":"cooldown/unusable");
                 }
             }
-            if(b.nProbes>0){
+            if(uiFrame.nProbes>0){
                 ImGui::Separator();
                 ImGui::TextDisabled("Nearby Targetable / Icon Objects (<=55c):");
-                for(int i=0;i<b.nProbes;++i){
-                    const auto& pr=b.probes[i];
+                for(int i=0;i<uiFrame.nProbes;++i){
+                    const auto& pr=uiFrame.probes[i];
                     ImGui::Text("  %dc t=%d sub=%d st=%d r=%d [%s%s%s] %s%s%s",
                         pr.distCells,pr.type,pr.subtype,pr.state,pr.rarity,
                         pr.hasChest?"C":"",pr.hasIcon?"I":"",pr.hasTgt?"T":"",
@@ -1011,6 +1345,10 @@ struct Walker final : PluginV6 {
 
         if(changed){
             cfg.clamp();
+            if(workerToggled){
+                if(cfg.backgroundWorker)startWorker();
+                else stopWorker();
+            }
             syncLogicConfig();
             syncEntityScanFlags();
             SaveSettings();
@@ -1019,7 +1357,7 @@ struct Walker final : PluginV6 {
 
     int chooseCastKey(U64 now,bool& isSecondaryOut){
         isSecondaryOut=false;
-        bool pReady=b.isSkillSlotReady(cfg.primarySlot);
+        bool pReady=view.isSkillSlotReady(cfg.primarySlot);
         bool sCan=canCastSecondaryOnTarget(now);
         if(sCan&&(cfg.secondaryRareBossOnly||second)){
             isSecondaryOut=true;
@@ -1033,15 +1371,15 @@ struct Walker final : PluginV6 {
         return 0;
     }
 
-    void tick(U64 now){
+    void tick(U64 now,SnapshotAbi& liveSnap){
         // Always service timed key releases first so no key is ever left stuck down!
         input.service(now);
 
-        if(detachedFlag){
-            detachedFlag=0;
+        if(__atomic_exchange_n(&detachedFlag,0,__ATOMIC_ACQ_REL)){
             toggledOn=false;
             input.releaseAll();
-            b.reset();
+            __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
+            postReset();
             expPlaceStage=0;expNextActAt=0;expApproachAt=0;
             clearSecondaryHistory();
             holdReason="Game detached";
@@ -1054,17 +1392,19 @@ struct Walker final : PluginV6 {
         }
         if(!b.h||!live)return;
 
-        b.h->game.get_snapshot(&b.snap);
+        b.h->game.get_snapshot(&liveSnap);
 
-        // Area change: release held keys & reset route cleanly, NEVER disarm Walker!
-        if(b.inMap&&(b.areaDirty||b.zone!=b.snap.area_change_counter)){
+        // Area change: release held keys & reset local timers immediately, NEVER disarm Walker!
+        bool areaFlag=__atomic_load_n(&areaDirtyFlag,__ATOMIC_ACQUIRE)!=0;
+        bool areaChanged=areaFlag||(lastAreaCounter!=0&&liveSnap.area_change_counter!=lastAreaCounter);
+        if(areaChanged){
             input.releaseAll();
-            b.reset();
             expPlaceStage=0;expNextActAt=0;expApproachAt=0;
             clearSecondaryHistory();
             progressAt=0;
             interactApproachId=0;interactApproachAt=0;interactStartAt=0;
         }
+        lastAreaCounter=liveSnap.area_change_counter;
 
         bool runDown=keyDown(bind.run);
 
@@ -1080,7 +1420,7 @@ struct Walker final : PluginV6 {
 
         // Edge-triggered Toggle-to-run (only toggles when armed and game is focused).
         if(cfg.toggleMode){
-            if(armed&&focused(b.snap)&&runDown&&!prevRunDown){
+            if(armed&&focused(liveSnap)&&runDown&&!prevRunDown){
                 toggledOn=!toggledOn;
                 if(!toggledOn){
                     input.releaseAll();
@@ -1108,6 +1448,7 @@ struct Walker final : PluginV6 {
             toggledOn=false;
             input.releaseAll();
             runningNow=false;
+            __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
             return;
         }
 
@@ -1116,7 +1457,7 @@ struct Walker final : PluginV6 {
             return;
         }
 
-        if(stamp!=b.snap.last_update_time){stamp=b.snap.last_update_time;stampAt=now;}
+        if(stamp!=liveSnap.last_update_time){stamp=liveSnap.last_update_time;stampAt=now;}
         if(stamp&&now-stampAt>1500){
             pauseTick("Waiting for game snapshot");
             return;
@@ -1124,31 +1465,61 @@ struct Walker final : PluginV6 {
 
         bool wantRun=cfg.toggleMode?toggledOn:(runDown&&released);
 
-        // Adaptive tick cadence: 24ms (~40Hz) while actively running, 100ms (~10Hz) when idle.
-        U64 cadence=wantRun?24:100;
-        if(!lastLogicTick||(now>=lastLogicTick&&now-lastLogicTick>=cadence)){
-            lastLogicTick=now;
-            b.update(now,wantRun);
+        if(workerRunning){
+            __atomic_store_n(&heartbeatMs,now,__ATOMIC_RELEASE);
+            int prevWant=__atomic_exchange_n(&wantRunFlag,wantRun?1:0,__ATOMIC_ACQ_REL);
+            if((wantRun&&!prevWant)||areaChanged){
+                if(wakeEvent)SetEvent(wakeEvent);
+            }
+            AcquireSRWLockExclusive(&lock);
+            view=sharedFrame;
+            ReleaseSRWLockExclusive(&lock);
+            if(view.seq==0||(liveSnap.area_change_counter!=0&&view.snap.area_change_counter!=liveSnap.area_change_counter)){
+                if(wakeEvent)SetEvent(wakeEvent);
+                input.releaseAll();
+                runningNow=false;
+                holdReason="Updating area";
+                return;
+            }
+        }else{
+            // Synchronous fallback when background worker is disabled:
+            if(__atomic_exchange_n(&areaDirtyFlag,0,__ATOMIC_ACQ_REL))b.areaDirty=true;
+            b.snap=liveSnap;
+            if(b.inMap&&(b.areaDirty||b.zone!=b.snap.area_change_counter)){
+                b.reset();
+            }
+            U64 cadence=wantRun?24:100;
+            if(!lastLogicTick||(now>=lastLogicTick&&now-lastLogicTick>=cadence)){
+                lastLogicTick=now;
+                b.update(now,wantRun);
+                if(wantRun&&b.intent==1)b.trackAttackProgress(now);
+                else if(b.intent!=1)b.watchTargetId=0;
+            }
+            fillPublishedFrame(b,view,++publishSeq,workerAckSeq,now,0,0);
+            AcquireSRWLockExclusive(&lock);
+            sharedFrame=view;
+            ReleaseSRWLockExclusive(&lock);
         }
 
         // Auto-stop toggle safely on town/hideout or player death so it never runs unexpectedly!
         if(cfg.toggleMode&&toggledOn&&
-           (b.snap.is_town||b.snap.is_hideout||b.snap.vitals.is_town_or_hideout||
-            b.snap.vitals.current_hp<=0||b.deathScreenOpen)){
+           (liveSnap.is_town||liveSnap.is_hideout||liveSnap.vitals.is_town_or_hideout||
+            liveSnap.vitals.current_hp<=0||view.deathScreenOpen)){
             toggledOn=false;
             wantRun=false;
+            __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
             input.releaseAll();
         }
 
-        if(b.hostAutoActive){
+        if(view.hostAutoActive){
             pauseTick("POEFixer automation active");
             return;
         }
-        if(!b.active()){
-            pauseTick(b.status);
+        if(!view.active()){
+            pauseTick(view.status);
             return;
         }
-        if(!focused(b.snap)){
+        if(!focused(liveSnap)){
             pauseTick("Game window not focused");
             return;
         }
@@ -1156,8 +1527,8 @@ struct Walker final : PluginV6 {
         if(userInputBusy(bind,cfg.dodgeEnabled?cfg.dodgeKey:0,cfg.interactEnabled?cfg.interactKey:0,input.pulsedMouseBtn,recentSynthLmb)){
             // If Pick My Loot (or the player) Left-Clicks while visible ground loot is nearby,
             // extend the Loot Yield window so Walker does not steal the mouse on the next frame!
-            if(cfg.lootYieldEnabled&&b.nearbyLootCount>0&&input.pulsedMouseBtn==0&&!recentSynthLmb&&keyDown(0x01)){
-                b.extendLootWindow(now);
+            if(cfg.lootYieldEnabled&&view.nearbyLootCount>0&&input.pulsedMouseBtn==0&&!recentSynthLmb&&keyDown(0x01)){
+                postExtendLoot(now);
             }
             pauseTick("User input / modifier held");
             return;
@@ -1173,33 +1544,32 @@ struct Walker final : PluginV6 {
         }
 
         runningNow=true;
-        float ox=b.hasPlayerScreen?b.playerScreenX:b.snap.screen_width*0.5f;
-        float oy=b.hasPlayerScreen?b.playerScreenY:b.snap.screen_height*0.47f;
+        float ox=view.hasPlayerScreen?view.playerScreenX:liveSnap.screen_width*0.5f;
+        float oy=view.hasPlayerScreen?view.playerScreenY:liveSnap.screen_height*0.47f;
 
         // --- Safety Guard: Reactive Dodge Roll to avoid incoming damage / Ground Effects ---
-        if(cfg.dodgeEnabled&&b.shouldDodge&&now>=nextDodgeAt){
-            float escX=b.hasKiteAim?b.kiteAimX:(2.f*ox-b.aimX);
-            float escY=b.hasKiteAim?b.kiteAimY:(2.f*oy-b.aimY);
-            if(input.dodgeRoll(b.snap,cfg.inputMode,ox,oy,escX,escY,cfg.dodgeKey,now)){
+        if(cfg.dodgeEnabled&&view.shouldDodge&&now>=nextDodgeAt){
+            float escX=view.hasKiteAim?view.kiteAimX:(2.f*ox-view.aimX);
+            float escY=view.hasKiteAim?view.kiteAimY:(2.f*oy-view.aimY);
+            if(input.dodgeRoll(liveSnap,cfg.inputMode,ox,oy,escX,escY,cfg.dodgeKey,now)){
                 nextDodgeAt=now+(U64)cfg.dodgeCooldownMs;
                 lastDodgeAt=now;
                 ++dodgeCount;
-                b.acknowledgeDodge(now);
+                postAckDodge(now);
                 return;
             }
         }
 
         // --- Priority 1: Walker Combat (Attack nearby Monsters first, Entangle + Rare/Boss Thrashing Vines) ---
-        if(b.intent==1){
+        if(view.intent==1){
             progressAt=0;
             interactApproachId=0;interactApproachAt=0;interactStartAt=0;
             expPlaceStage=0;expApproachAt=0;
-            b.trackAttackProgress(now);
-            bool shouldEvadeOrKite=(b.inHazard||b.needKite||b.combatStrafe)&&b.hasKiteAim;
+            bool shouldEvadeOrKite=(view.inHazard||view.needKite||view.combatStrafe)&&view.hasKiteAim;
 
             if(cfg.inputMode==MoveWasd){
                 if(shouldEvadeOrKite){
-                    input.walkWasd(ox,oy,b.kiteAimX,b.kiteAimY,now,true,b.inHazard);
+                    input.walkWasd(ox,oy,view.kiteAimX,view.kiteAimY,now,true,view.inHazard);
                 }else{
                     input.releaseWasd();
                 }
@@ -1207,17 +1577,17 @@ struct Walker final : PluginV6 {
                 if(cfg.continuousCast){
                     if(input.pulsedKey)return;
                     if(canCastSecondaryOnTarget(now)){
-                        if(input.castSkill(b.snap,b.aimX,b.aimY,'A'+cfg.secondary-1,cfg.castHoldMs,now,true)){
-                            markSecondaryCastOn(b.aimId);
+                        if(input.castSkill(liveSnap,view.aimX,view.aimY,'A'+cfg.secondary-1,cfg.castHoldMs,now,true)){
+                            markSecondaryCastOn(view.aimId);
                             nextSecondaryAt=now+(cfg.secondaryRareBossOnly?600ULL:(U64)high(cfg.delay*3,1200));
                         }
                         return;
                     }
-                    bool pReady=b.isSkillSlotReady(cfg.primarySlot);
-                    bool sFallback=(!cfg.secondaryRareBossOnly&&cfg.secondary>0&&b.isSkillSlotReady(cfg.secondarySlot));
+                    bool pReady=view.isSkillSlotReady(cfg.primarySlot);
+                    bool sFallback=(!cfg.secondaryRareBossOnly&&cfg.secondary>0&&view.isSkillSlotReady(cfg.secondarySlot));
                     int holdKey=pReady?('A'+cfg.primary):(sFallback?('A'+cfg.secondary-1):0);
                     if(holdKey){
-                        input.holdCastAt(b.snap,b.aimX,b.aimY,holdKey,now);
+                        input.holdCastAt(liveSnap,view.aimX,view.aimY,holdKey,now);
                     }else{
                         input.releaseCast();
                     }
@@ -1226,13 +1596,13 @@ struct Walker final : PluginV6 {
 
                 input.releaseCast();
                 if(now<nextCastAt)return;
-                if(cfg.waitForCast&&b.playerUsingAbility&&now<nextCastAt+250)return;
+                if(cfg.waitForCast&&view.playerUsingAbility&&now<nextCastAt+250)return;
                 bool isSec=false;
                 int castKey=chooseCastKey(now,isSec);
                 if(!castKey)return;
-                if(input.castSkill(b.snap,b.aimX,b.aimY,castKey,cfg.castHoldMs,now,shouldEvadeOrKite)){
+                if(input.castSkill(liveSnap,view.aimX,view.aimY,castKey,cfg.castHoldMs,now,shouldEvadeOrKite)){
                     if(isSec){
-                        markSecondaryCastOn(b.aimId);
+                        markSecondaryCastOn(view.aimId);
                         nextSecondaryAt=now+(cfg.secondaryRareBossOnly?600ULL:(U64)high(cfg.delay*3,1200));
                     }
                     if(cfg.secondary>0&&!cfg.secondaryRareBossOnly)second=!second;
@@ -1243,12 +1613,12 @@ struct Walker final : PluginV6 {
 
             // Click-to-Move mode: cast when ready, stutter-step kite to safe point between casts!
             input.releaseCast();
-            if(now>=nextCastAt&&!(cfg.waitForCast&&b.playerUsingAbility&&now<nextCastAt+250)){
+            if(now>=nextCastAt&&!(cfg.waitForCast&&view.playerUsingAbility&&now<nextCastAt+250)){
                 bool isSec=false;
                 int castKey=chooseCastKey(now,isSec);
-                if(castKey&&input.castSkill(b.snap,b.aimX,b.aimY,castKey,cfg.castHoldMs,now,false)){
+                if(castKey&&input.castSkill(liveSnap,view.aimX,view.aimY,castKey,cfg.castHoldMs,now,false)){
                     if(isSec){
-                        markSecondaryCastOn(b.aimId);
+                        markSecondaryCastOn(view.aimId);
                         nextSecondaryAt=now+(cfg.secondaryRareBossOnly?600ULL:(U64)high(cfg.delay*3,1200));
                     }
                     if(cfg.secondary>0&&!cfg.secondaryRareBossOnly)second=!second;
@@ -1258,7 +1628,7 @@ struct Walker final : PluginV6 {
             }
             if(shouldEvadeOrKite&&!input.pulsedKey&&now>=nextMoveAt){
                 int moveKey='A'+cfg.move;
-                if(input.walkTo(b.snap,b.kiteAimX,b.kiteAimY,moveKey,false,high(35,cfg.castHoldMs),now)){
+                if(input.walkTo(liveSnap,view.kiteAimX,view.kiteAimY,moveKey,false,high(35,cfg.castHoldMs),now)){
                     nextMoveAt=now+(U64)low(cfg.moveDelay,140);
                 }
             }else if(!shouldEvadeOrKite){
@@ -1269,10 +1639,9 @@ struct Walker final : PluginV6 {
 
         // Left combat: release continuously held cast key immediately!
         input.releaseCast();
-        b.watchTargetId=0;
 
         // --- Priority 2: Looting (Pick My Loot) — hands off mouse & keyboard completely! ---
-        if(b.intent==4){
+        if(view.intent==4){
             input.releaseMove();
             progressAt=0;
             interactApproachId=0;interactApproachAt=0;interactStartAt=0;
@@ -1280,31 +1649,31 @@ struct Walker final : PluginV6 {
             return;
         }
 
-        // --- Priority 3a: World Interactables & Endgame Mechanics (Essence, Shrines, Chests/Supplies, Breach, Ritual, Delirium, Abyss, Incursion) ---
-        if(b.intent==3){
+        // --- Priority 3a: World Interactables & Endgame Mechanics ---
+        if(view.intent==3){
             progressAt=0;
             expPlaceStage=0;expApproachAt=0;
 
             // Walk-over triggers (Delirium Mirror, Breach hand, Abyss crack): walk straight through them!
-            if(isWalkOverKind(b.interactKind)){
-                if(b.interactDistSq<=10*10){
+            if(isWalkOverKind(view.interactKind)){
+                if(view.interactDistSq<=10*10){
                     input.releaseMove();
-                    b.ignoreInteract(b.interactId,now,15000);
+                    postInteractIgnore(view.interactId,now,15000);
                     interactApproachId=0;interactApproachAt=0;interactStartAt=0;
                     ++interactCount;
                     return;
                 }
             }else{
-                int attempts=b.interactAttempts(b.interactId,now);
+                int attempts=view.interactAttemptsCur;
                 int effClickDist=(attempts>=2)?10:Logic::kInteractClickDist;
                 const int clickDistSq=effClickDist*effClickDist;
-                if(b.interactHasDirectScreen&&b.interactDistSq<=clickDistSq&&!b.interactNeedsRoute){
+                if(view.interactHasDirectScreen&&view.interactDistSq<=clickDistSq&&!view.interactNeedsRoute){
                     interactApproachId=0;
                     interactApproachAt=0;
                     interactStartAt=0;
                     if(now>=nextInteractAt&&!input.pulsedKey&&!input.pulsedMouseBtn){
-                        if(input.interactAt(b.snap,b.aimX,b.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
-                            b.recordInteractAttempt(b.interactId,now,b.interactHighValue);
+                        if(input.interactAt(liveSnap,view.aimX,view.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
+                            postInteractAttempt(view.interactId,now,view.interactHighValue);
                             nextInteractAt=now+400;
                             ++interactCount;
                         }
@@ -1316,21 +1685,19 @@ struct Walker final : PluginV6 {
             }
 
             // Progress-aware approach toward walkable edge / A* route waypoint:
-            // allows walking across the screen (up to 150c) to open a Rare Chest/Supplies/Essence while
-            // still blacklisting in 2.0s if stuck with no movement progress (or >8s total).
-            if(interactApproachId!=b.interactId){
-                interactApproachId=b.interactId;
-                interactAnchor=b.player;
+            if(interactApproachId!=view.interactId){
+                interactApproachId=view.interactId;
+                interactAnchor=view.player;
                 interactApproachAt=now;
                 interactStartAt=now;
             }else{
-                if(dist(interactAnchor,b.player)>6*6){
-                    interactAnchor=b.player;
+                if(dist(interactAnchor,view.player)>6*6){
+                    interactAnchor=view.player;
                     interactApproachAt=now;
                 }
                 if(now-interactApproachAt>=2000||now-interactStartAt>=8000){
                     input.releaseMove();
-                    b.ignoreInteract(b.interactId,now,b.interactHighValue?25000ULL:60000ULL);
+                    postInteractIgnore(view.interactId,now,view.interactHighValue?25000ULL:60000ULL);
                     interactApproachId=0;
                     interactApproachAt=0;
                     interactStartAt=0;
@@ -1338,15 +1705,15 @@ struct Walker final : PluginV6 {
                 }
             }
 
-            float moveX=b.hasInteractApproachScreen?b.interactApproachX:b.aimX;
-            float moveY=b.hasInteractApproachScreen?b.interactApproachY:b.aimY;
+            float moveX=view.hasInteractApproachScreen?view.interactApproachX:view.aimX;
+            float moveY=view.hasInteractApproachScreen?view.interactApproachY:view.aimY;
             if(cfg.inputMode==MoveWasd){
                 input.walkWasd(ox,oy,moveX,moveY,now);
                 return;
             }
             int moveKey='A'+cfg.move;
             if(!cfg.holdToMove&&now<nextMoveAt)return;
-            if(input.walkTo(b.snap,moveX,moveY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+            if(input.walkTo(liveSnap,moveX,moveY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
                 if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
             }
             return;
@@ -1356,26 +1723,30 @@ struct Walker final : PluginV6 {
         interactStartAt=0;
 
         // --- Priority 3b: Expedition Optimal Explosive Placement & Detonation ---
-        if(b.intent==5){
+        if(view.intent==5){
             progressAt=0;
-            if(b.expAction==1){
-                // Place next planned explosive charge: walk within 40 cells if needed, then tap 'V' + Left Click.
-                if(b.expTargetDistSq>40*40){
+            // Wait ~16ms if worker hasn't acknowledged our last placement/detonation command yet.
+            if(workerRunning&&sentExpCmdSeq>view.cmdAckSeq){
+                input.releaseMove();
+                return;
+            }
+            if(view.expAction==1){
+                if(view.expTargetDistSq>40*40){
                     expPlaceStage=0;
-                    if(!expApproachAt||dist(expAnchor,b.player)>6*6){expAnchor=b.player;expApproachAt=now;}
+                    if(!expApproachAt||dist(expAnchor,view.player)>6*6){expAnchor=view.player;expApproachAt=now;}
                     else if(now-expApproachAt>=3000){
                         input.releaseMove();
-                        b.expPlanPlaced++;
+                        postExpAdvance();
                         expApproachAt=0;
                         return;
                     }
                     if(cfg.inputMode==MoveWasd){
-                        input.walkWasd(ox,oy,b.aimX,b.aimY,now);
+                        input.walkWasd(ox,oy,view.aimX,view.aimY,now);
                         return;
                     }
                     int moveKey='A'+cfg.move;
                     if(!cfg.holdToMove&&now<nextMoveAt)return;
-                    if(input.walkTo(b.snap,b.aimX,b.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+                    if(input.walkTo(liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
                         if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
                     }
                     return;
@@ -1389,8 +1760,8 @@ struct Walker final : PluginV6 {
                         expNextActAt=now+180;
                     }
                 }else{
-                    if(input.interactAt(b.snap,b.aimX,b.aimY,0,high(25,cfg.castHoldMs),now)){
-                        b.expPlanPlaced++;
+                    if(input.interactAt(liveSnap,view.aimX,view.aimY,0,high(25,cfg.castHoldMs),now)){
+                        postExpAdvance();
                         ++interactCount;
                         expPlaceStage=0;
                         expNextActAt=now+350;
@@ -1398,24 +1769,23 @@ struct Walker final : PluginV6 {
                 }
                 return;
             }
-            if(b.expAction==2){
-                // All optimal charges placed: approach & Left Click the Detonator!
+            if(view.expAction==2){
                 expPlaceStage=0;
-                if(b.expTargetDistSq>22*22){
-                    if(!expApproachAt||dist(expAnchor,b.player)>6*6){expAnchor=b.player;expApproachAt=now;}
+                if(view.expTargetDistSq>22*22){
+                    if(!expApproachAt||dist(expAnchor,view.player)>6*6){expAnchor=view.player;expApproachAt=now;}
                     else if(now-expApproachAt>=3000){
                         input.releaseMove();
-                        b.expDetonated=true;
+                        postExpDetonated();
                         expApproachAt=0;
                         return;
                     }
                     if(cfg.inputMode==MoveWasd){
-                        input.walkWasd(ox,oy,b.aimX,b.aimY,now);
+                        input.walkWasd(ox,oy,view.aimX,view.aimY,now);
                         return;
                     }
                     int moveKey='A'+cfg.move;
                     if(!cfg.holdToMove&&now<nextMoveAt)return;
-                    if(input.walkTo(b.snap,b.aimX,b.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+                    if(input.walkTo(liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
                         if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
                     }
                     return;
@@ -1423,8 +1793,8 @@ struct Walker final : PluginV6 {
                 expApproachAt=0;
                 input.releaseMove();
                 if(now<expNextActAt||input.pulsedKey||input.pulsedMouseBtn)return;
-                if(input.interactAt(b.snap,b.aimX,b.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
-                    b.expDetonated=true;
+                if(input.interactAt(liveSnap,view.aimX,view.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
+                    postExpDetonated();
                     ++interactCount;
                     expNextActAt=now+500;
                 }
@@ -1437,24 +1807,24 @@ struct Walker final : PluginV6 {
         expPlaceStage=0;expApproachAt=0;
 
         // --- Priority 4: Walker Navigation, Exploration & Ground Effect Evasion ---
-        if(b.intent==2){
+        if(view.intent==2){
             U64 stallLimit=(cfg.inputMode==MoveWasd)?1400:1800;
-            if(!progressAt||b.goalKind!=lastNavGoalKind||dist(anchor,b.player)>7*7){
-                anchor=b.player;progressAt=now;lastNavGoalKind=b.goalKind;
+            if(!progressAt||view.goalKind!=lastNavGoalKind||dist(anchor,view.player)>7*7){
+                anchor=view.player;progressAt=now;lastNavGoalKind=view.goalKind;
             }else if(now-progressAt>=stallLimit){
                 ++stallCount;
                 input.releaseMove();
-                b.recoverFromStall();
+                postRecoverStall();
                 progressAt=now;
                 return;
             }
             if(cfg.inputMode==MoveWasd){
-                input.walkWasd(ox,oy,b.aimX,b.aimY,now,false,b.inHazard);
+                input.walkWasd(ox,oy,view.aimX,view.aimY,now,false,view.inHazard);
                 return;
             }
             int moveKey='A'+cfg.move;
             if(!cfg.holdToMove&&now<nextMoveAt)return;
-            if(input.walkTo(b.snap,b.aimX,b.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+            if(input.walkTo(liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
                 if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
             }
             return;
@@ -1470,29 +1840,29 @@ struct Walker final : PluginV6 {
         ImGui::SetCurrentContext(gui);
         overlayGui=gui;
         U64 now=GetTickCount64();
-        tick(now);
+        SnapshotAbi liveSnap{};
+        tick(now,liveSnap);
 
-        bool inWorld=b.snap.is_attached&&b.snap.game_state==PSDK_GAME_STATE_IN_GAME&&
-                     b.snap.is_window_valid&&b.snap.player.is_valid&&!b.snap.is_skill_tree_visible;
-        if(cfg.showRanges&&inWorld){
-            if(!(b.cachedScale>=1.f&&b.cachedScale<50.f))b.resolveScale();
-            drawRangeRings(b);
+        bool inWorld=liveSnap.is_attached&&liveSnap.game_state==PSDK_GAME_STATE_IN_GAME&&
+                     liveSnap.is_window_valid&&liveSnap.player.is_valid&&!liveSnap.is_skill_tree_visible;
+        if(cfg.showRanges&&inWorld&&view.seq>0){
+            drawRangeRings(view,b.h);
         }
 
         bool separateMenu=(settingsGui!=nullptr&&overlayGui!=nullptr&&settingsGui!=overlayGui);
         bool overlayMenuBlocking=!separateMenu&&(now<settingsUntil||b.h->game.is_menu_visible()!=0);
-        if(b.inMap&&b.active()&&!overlayMenuBlocking){
-            if(cfg.mapRoute)drawMapRoute(b);
-            if(cfg.preview&&(b.intent||b.nHazard>0))drawWorldMarker(gui,b);
+        if(view.inMap&&view.active()&&!overlayMenuBlocking){
+            if(cfg.mapRoute)drawMapRoute(view,b.h);
+            if(cfg.preview&&(view.intent||view.nHazard>0))drawWorldMarker(gui,view,b.h);
         }
 
-        if(cfg.showHud&&b.snap.is_attached){
+        if(cfg.showHud&&liveSnap.is_attached){
             char runLbl[16]={};
             const char* runTxt=Hotkeys::label(bind.run,runLbl);
             bool prevHud=cfg.showHud;
             const char* moveTag=(cfg.inputMode==MoveWasd)?InputDriver::wasdLabel(input.heldWasdMask):nullptr;
             bool recentDodge=(lastDodgeAt>0&&now>=lastDodgeAt&&now-lastDodgeAt<450);
-            drawHudWindow(this,b,&cfg.showHud,armed,runningNow,cfg.toggleMode,toggledOn,recentDodge,holdReason,runTxt,moveTag);
+            drawHudWindow(this,view,b.h,&cfg.showHud,armed,runningNow,cfg.toggleMode,toggledOn,recentDodge,holdReason,runTxt,moveTag);
             if(prevHud&&!cfg.showHud)SaveSettings();
         }
     }
@@ -1513,7 +1883,7 @@ EXPORT const PluginInfoAbi* PluginSDK_GetInfo(){
         "Walker",
         version,
         "kokochan7",
-        "SDK v6 WASD assistant: 7-tier priority (Immediate Combat -> Shrines/Delirium -> Loot -> Stragglers -> Supplies/Chests -> Mechanics/Expedition -> Explore)."
+        "SDK v6 WASD assistant: background scan worker, entity metadata cache, local matrix projection & 7-tier priority."
     };
     return &info;
 }

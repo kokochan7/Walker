@@ -142,12 +142,12 @@ extern "C" void StartChecks(){
     b.grid.buildCoarse();
     b.route->begin(b.grid,{10,34},{103,34});b.route->advance(b.grid,20000);
     check(b.route->state==-1,"blocked destination");
-    b.reset();free(b.route);
+    b.reset();b.freeMetaCache();free(b.route);
     char lblBuf[16]={};
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"2.9.2"),"DLL metadata 2.9.2");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"3.0.0"),"DLL metadata 3.0.0");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

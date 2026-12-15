@@ -253,3 +253,37 @@ SUMMARY: 8 passed, 0 failed
   [PASS] Diagnostics probes sorted closest-first with subtype & iconTail
   [PASS] OnDisable clears set_include_sleeping_entities=0 & set_entity_scan_flags=0
 === Walker 2.9.2 Tests: 19 passed, 0 failed ===
+=== Walker 3.0.0 Native & Concurrency Test Suite ===
+  [PASS] PluginSDK_GetInfo reports Walker 3.0.0 (SDK v6, ImGui 19300, desc <= 200 bytes)
+  [PASS] Tick 1 populates EntityMetaCache via SDK reads
+  [PASS] Cached Rare Supply Crate detected while all 10 Vases with MinimapIcon are excluded
+  [PASS] GroundEffect hazard detected and cached
+  [PASS] Expedition Runic marker cached with weight 3
+  [PASS] Ticks 2-5 perform ZERO repeat read_string / read_minimap_icon / read_mods / read_ground_effect calls
+  [PASS] EntityMetaCache records high hit count across subsequent ticks
+  [PASS] Cached metadata produces identical classification on ticks 2-5
+  [PASS] Area change invalidates EntityMetaCache in O(1) and re-populates cleanly
+  [PASS] Trimmed buff reads: 15 distant + 1 behind-wall Normal mobs skipped; only visible Rare, Boss & Essence checked (3 calls)
+  [PASS] Trimmed Life reads: distant & behind-wall Normal mobs skipped; only visible Rare & Boss checked (2 calls)
+  [PASS] Visible Rare at 30c is focused in Priority 1 Combat
+  [PASS] Distant Boss at 110c still tracked accurately
+  [PASS] Distant imprisoned Essence Rare at 110c still detected via buffs & queued as InteractEssence
+  [PASS] Auto-calibrates DirectX row-vector (v*M) matrix mode = 1
+  [PASS] Uses local matrix projection for entities on tick 1
+  [PASS] Tick 2 uses only 1 ABI world_to_screen call (player verify) while all entity projections are local
+  [PASS] drawRangeRings projects all 164 ring vertices locally with ZERO ABI world_to_screen calls
+  [PASS] Auto-calibrates column-vector (M*v) matrix mode = 2
+  [PASS] Gracefully falls back to ABI world_to_screen when snapshot matrix is unset
+  [PASS] Off-screen Rare Supply Wagon at 105c detected purely from memory (no on-screen gate)
+  [PASS] Off-screen Rare Supply Wagon keeps interactHasDirectScreen=false so Walker approaches before clicking
+  [PASS] Once approached into range & view, interactHasDirectScreen becomes true for clean click
+  [PASS] OnEnable starts real background scan worker thread by default
+  [PASS] Background worker scans memory off the render thread and publishes combat frame
+  [PASS] PublishedFrame carries calibrated local matrix projection mode to render thread
+  [PASS] Render thread drives instant SendInput combat cast from worker PublishedFrame
+  [PASS] Area change synchronizes cleanly between render thread and background worker
+  [PASS] stopWorker() joins worker thread cleanly for synchronous fallback
+  [PASS] Walker.ini persists BackgroundWorker setting
+  [PASS] Synchronous fallback produces identical PublishedFrame & combat behavior
+  [PASS] OnDisable cleanly joins worker thread: ZERO host calls after disable
+=== Walker 3.0.0 Tests: 32 passed, 0 failed ===

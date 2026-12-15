@@ -113,11 +113,105 @@ enum GoalKind : int {
     GoalInteract = 7,
 };
 
+enum EntityMetaFlags : uint32_t {
+    MetaPathChecked               = 1u << 0,
+    MetaHasPath                   = 1u << 1,
+    MetaIconChecked               = 1u << 2,
+    MetaHasIconPath               = 1u << 3,
+    MetaModsChecked               = 1u << 4,
+    MetaGroundChecked             = 1u << 5,
+    MetaExpChecked                = 1u << 6,
+    MetaMonsterPathChecked        = 1u << 7,
+    MetaNonCombatMonster          = 1u << 8,
+    MetaCheckpoint                = 1u << 9,
+    MetaBossCheckpoint            = 1u << 10,
+    MetaExpDetonator              = 1u << 11,
+    MetaHardBreakable             = 1u << 12,
+    MetaSoftContainer             = 1u << 13,
+    MetaLeagueSupply              = 1u << 14,
+    MetaKnownNormalChest          = 1u << 15,
+    MetaExcludedBase              = 1u << 16,
+    MetaExcludedIconHard          = 1u << 17,
+    MetaExcludedMinimapIcon       = 1u << 18,
+    MetaExcludedMinimapFallback   = 1u << 19,
+    MetaEssence                   = 1u << 20,
+    MetaDeliriumMirror            = 1u << 21,
+    MetaBreachWalk                = 1u << 22,
+    MetaAbyssWalk                 = 1u << 23,
+    MetaAbyssChest                = 1u << 24,
+    MetaRitual                    = 1u << 25,
+    MetaIncursion                 = 1u << 26,
+    MetaSpecialInteract           = 1u << 27,
+    MetaGroundEffectPath          = 1u << 28,
+    MetaStrongbox                 = 1u << 29,
+};
+
+struct EntityMeta {
+    uint32_t gen;
+    uint32_t id;
+    uintptr_t addr;
+    uintptr_t pathAddr;
+    uintptr_t iconAddr;
+    uintptr_t modsAddr;
+    uint32_t flags;
+    uint8_t modsRarity;
+    uint8_t expWeight;
+    uint8_t hazardSkip;
+    uint8_t hasHazard;
+    float hazardWorldRadius;
+    char hazardType[32];
+    char pathTail[44];
+    char iconTail[24];
+};
+
+// Fixed-size, zero-allocation, generation-stamped open-addressed entity metadata cache.
+// Eliminates redundant cross-ABI read_string / read_minimap_icon / read_mods / read_ground_effect
+// calls for static entities across 60Hz scans (especially with wide sleeping-entity scanning).
+struct EntityMetaCache {
+    static constexpr uint32_t kSize = 1024;
+    static constexpr uint32_t kMask = kSize - 1;
+    EntityMeta slots[kSize];
+    uint32_t gen = 1;
+
+    void clear(){
+        if(++gen==0){
+            memset(slots,0,sizeof(slots));
+            gen=1;
+        }
+    }
+
+    EntityMeta* getOrCreate(uint32_t id,uintptr_t addr,uintptr_t pathAddr,uintptr_t iconAddr,uintptr_t modsAddr){
+        if(!id)return nullptr;
+        uint32_t h=((id*2654435761u)^((uint32_t)(addr>>4)*1597334677u))&kMask;
+        uint32_t firstFree=kSize;
+        for(uint32_t probe=0;probe<8;++probe){
+            uint32_t idx=(h+probe)&kMask;
+            EntityMeta& e=slots[idx];
+            if(e.gen==gen&&e.id==id){
+                if(e.addr==addr&&e.pathAddr==pathAddr&&e.iconAddr==iconAddr&&e.modsAddr==modsAddr){
+                    return &e;
+                }
+                // Same entity ID with updated pointers/components: reset entry in place.
+                memset(&e,0,sizeof(e));
+                e.gen=gen;e.id=id;e.addr=addr;e.pathAddr=pathAddr;e.iconAddr=iconAddr;e.modsAddr=modsAddr;
+                return &e;
+            }
+            if(e.gen!=gen&&firstFree==kSize)firstFree=idx;
+        }
+        uint32_t target=(firstFree<kSize)?firstFree:h;
+        EntityMeta& e=slots[target];
+        memset(&e,0,sizeof(e));
+        e.gen=gen;e.id=id;e.addr=addr;e.pathAddr=pathAddr;e.iconAddr=iconAddr;e.modsAddr=modsAddr;
+        return &e;
+    }
+};
+
 struct Logic {
     const HostAbi* h=nullptr;
     Targets targets{};
     Grid grid{};
     Route* route=nullptr;
+    EntityMetaCache* metaCache=nullptr;
     SnapshotAbi snap{};
 
     char area[128]={};
@@ -337,6 +431,105 @@ struct Logic {
     int intent=0;
     float cachedScale=0;
 
+    // Self-calibrated local world_to_screen_matrix projection & entity-cache telemetry
+    int localProjMode=0; // 0=ABI fallback, 1=DirectX row-vec (v*M), 2=col-vec (M*v)
+    U64 lastProjCalibAt=0;
+    unsigned metaCacheHits=0,metaCacheMisses=0;
+    mutable unsigned localProjCalls=0,abiProjCalls=0;
+
+    void ensureMetaCache(){
+        if(!metaCache)metaCache=(EntityMetaCache*)calloc(1,sizeof(EntityMetaCache));
+        if(metaCache&&metaCache->gen==0)metaCache->gen=1;
+    }
+
+    void freeMetaCache(){
+        free(metaCache);
+        metaCache=nullptr;
+    }
+
+    EntityMeta* getOrCreateMeta(uint32_t id,uintptr_t addr,uintptr_t pathAddr,uintptr_t iconAddr,uintptr_t modsAddr){
+        if(!id)return nullptr;
+        ensureMetaCache();
+        if(!metaCache)return nullptr;
+        return metaCache->getOrCreate(id,addr,pathAddr,iconAddr,modsAddr);
+    }
+
+    static bool projectMatrix(const SnapshotAbi& s,int mode,float wx,float wy,float wz,float& sx,float& sy){
+        if(s.screen_width<=0||s.screen_height<=0)return false;
+        const float* m=s.world_to_screen_matrix;
+        float x=0.f,y=0.f,w=0.f;
+        if(mode==1){
+            // DirectX row-major matrix with row-vector [wx, wy, wz, 1] * M
+            x=wx*m[0]+wy*m[4]+wz*m[8]+m[12];
+            y=wx*m[1]+wy*m[5]+wz*m[9]+m[13];
+            w=wx*m[3]+wy*m[7]+wz*m[11]+m[15];
+        }else if(mode==2){
+            // Row-major matrix with column-vector M * [wx, wy, wz, 1]^T
+            x=m[0]*wx+m[1]*wy+m[2]*wz+m[3];
+            y=m[4]*wx+m[5]*wy+m[6]*wz+m[7];
+            w=m[12]*wx+m[13]*wy+m[14]*wz+m[15];
+        }else return false;
+        if(!(w>0.0001f))return false;
+        float invW=1.f/w;
+        sx=(x*invW+1.f)*0.5f*(float)s.screen_width;
+        sy=(1.f-y*invW)*0.5f*(float)s.screen_height;
+        return true;
+    }
+
+    void calibrateLocalProjection(U64 now){
+        hasPlayerScreen=false;
+        if(!h||!h->render.world_to_screen||!snap.player.is_valid){localProjMode=0;return;}
+        hasPlayerScreen=h->render.world_to_screen(
+            snap.player.world_x,snap.player.world_y,snap.player.world_z,
+            &playerScreenX,&playerScreenY)!=0;
+        ++abiProjCalls;
+        if(!hasPlayerScreen||snap.screen_width<=0||snap.screen_height<=0){localProjMode=0;return;}
+
+        bool hasMat=false;
+        for(int i=0;i<16;++i){if(snap.world_to_screen_matrix[i]!=0.f){hasMat=true;break;}}
+        if(!hasMat){localProjMode=0;return;}
+
+        if(localProjMode==1||localProjMode==2){
+            float tx=0.f,ty=0.f;
+            if(projectMatrix(snap,localProjMode,snap.player.world_x,snap.player.world_y,snap.player.world_z,tx,ty)&&
+               fabsf(tx-playerScreenX)<1.5f&&fabsf(ty-playerScreenY)<1.5f){
+                return;
+            }
+            localProjMode=0;
+            lastProjCalibAt=0;
+        }
+
+        if(lastProjCalibAt&&now>=lastProjCalibAt&&now-lastProjCalibAt<500)return;
+        lastProjCalibAt=now;
+
+        float ox=snap.player.world_x+120.f,oy=snap.player.world_y+70.f,oz=snap.player.world_z;
+        float refX=0.f,refY=0.f;
+        bool hasRef=h->render.world_to_screen(ox,oy,oz,&refX,&refY)!=0;
+        ++abiProjCalls;
+        if(!hasRef)return;
+
+        for(int mode=1;mode<=2;++mode){
+            float p1x=0.f,p1y=0.f,p2x=0.f,p2y=0.f;
+            if(projectMatrix(snap,mode,snap.player.world_x,snap.player.world_y,snap.player.world_z,p1x,p1y)&&
+               projectMatrix(snap,mode,ox,oy,oz,p2x,p2y)&&
+               fabsf(p1x-playerScreenX)<1.5f&&fabsf(p1y-playerScreenY)<1.5f&&
+               fabsf(p2x-refX)<1.5f&&fabsf(p2y-refY)<1.5f){
+                localProjMode=mode;
+                return;
+            }
+        }
+    }
+
+    bool worldToScreenFast(float wx,float wy,float wz,float& sx,float& sy)const{
+        if(localProjMode!=0){
+            ++localProjCalls;
+            return projectMatrix(snap,localProjMode,wx,wy,wz,sx,sy);
+        }
+        if(!h||!h->render.world_to_screen)return false;
+        ++abiProjCalls;
+        return h->render.world_to_screen(wx,wy,wz,&sx,&sy)!=0;
+    }
+
     void detectCapabilities(){
         sdkHasAreaId          = HAS_HOST_TAIL(h, get_area_id);
         sdkHasRooms           = HAS_HOST_TAIL(h, enumerate_area_rooms);
@@ -362,6 +555,7 @@ struct Logic {
     void reset(){
         grid.clear();
         if(route)route->reset();
+        if(metaCache)metaCache->clear();
         area[0]=0;areaName[0]=0;
         hasGoal=checkpoint=ambiguous=inMap=false;
         hasLiveBoss=hasCheckpoint=hasNearestMonster=hasDensePack=false;
@@ -819,6 +1013,68 @@ struct Logic {
         lootWaitActive=(now<lootWaitUntil);
     }
 
+    static void populatePathMeta(EntityMeta& m,const char* buf){
+        m.flags|=MetaPathChecked;
+        if(!buf||!buf[0])return;
+        m.flags|=MetaHasPath;
+        const char* tail=buf;
+        size_t blen=strlen(buf);
+        if(blen>42)tail=buf+(blen-42);
+        copyText(m.pathTail,sizeof(m.pathTail),tail);
+
+        if(isCheckpointPath(buf)){
+            m.flags|=MetaCheckpoint;
+            if(glob("Metadata/MiscellaneousObjects/Checkpoints/Checkpoint_Endgame_Boss*",buf))
+                m.flags|=MetaBossCheckpoint;
+        }
+        if(isExpeditionDetonatorPath(buf))m.flags|=MetaExpDetonator;
+        if(containsCI(buf,"visibleservergroundeffect")||containsCI(buf,"ground_effects")||containsCI(buf,"volatile"))
+            m.flags|=MetaGroundEffectPath;
+        if(containsCI(buf,"strongbox"))m.flags|=MetaStrongbox;
+        if(containsCI(buf,"portal")||containsCI(buf,"waypoint")||
+           isCheckpointPath(buf)||containsCI(buf,"areatransition")||
+           containsCI(buf,"stash")||containsCI(buf,"mapdevice")||
+           containsCI(buf,"well")||containsCI(buf,"craftingbench")||
+           containsCI(buf,"salvage")||containsCI(buf,"reforging")||
+           containsCI(buf,"door")||containsCI(buf,"gate")||
+           containsCI(buf,"lever")||containsCI(buf,"switch"))
+            m.flags|=MetaExcludedBase;
+        if(isHardBreakablePath(buf))m.flags|=MetaHardBreakable;
+        if(isSoftContainerPath(buf))m.flags|=MetaSoftContainer;
+        if(isLeagueSupplyPath(buf))m.flags|=MetaLeagueSupply;
+        if(isKnownNormalChestPath(buf))m.flags|=MetaKnownNormalChest;
+        if(isExcludedMinimapFallbackPath(buf))m.flags|=MetaExcludedMinimapFallback;
+        if(isEssencePath(buf))m.flags|=MetaEssence;
+        if(isDeliriumMirrorPath(buf))m.flags|=MetaDeliriumMirror;
+        if(isBreachWalkPath(buf))m.flags|=MetaBreachWalk;
+        if(isAbyssWalkPath(buf))m.flags|=MetaAbyssWalk;
+        if(isAbyssChestPath(buf))m.flags|=MetaAbyssChest;
+        if(isRitualPath(buf))m.flags|=MetaRitual;
+        if(isIncursionPath(buf))m.flags|=MetaIncursion;
+        if(isSpecialInteractPath(buf))m.flags|=MetaSpecialInteract;
+    }
+
+    static void populateIconMeta(EntityMeta& m,const char* iconBuf){
+        m.flags|=MetaIconChecked;
+        if(!iconBuf||!iconBuf[0])return;
+        m.flags|=MetaHasIconPath;
+        const char* itail=iconBuf;
+        size_t ilen=strlen(iconBuf);
+        if(ilen>22)itail=iconBuf+(ilen-22);
+        copyText(m.iconTail,sizeof(m.iconTail),itail);
+
+        if(isCheckpointPath(iconBuf))m.flags|=MetaCheckpoint;
+        if(isLeagueSupplyPath(iconBuf))m.flags|=MetaLeagueSupply;
+        if(isExcludedMinimapIcon(iconBuf))m.flags|=MetaExcludedMinimapIcon;
+        if(isCheckpointPath(iconBuf)||containsCI(iconBuf,"waypoint")||
+           containsCI(iconBuf,"portal")||containsCI(iconBuf,"transition")||
+           containsCI(iconBuf,"door")||containsCI(iconBuf,"gate")||
+           containsCI(iconBuf,"npc")||containsCI(iconBuf,"vendor")||
+           containsCI(iconBuf,"stash")||
+           (isHardBreakablePath(iconBuf)&&!containsCI(iconBuf,"strongbox")))
+            m.flags|=MetaExcludedIconHard;
+    }
+
     static int visitEntity(const EntityInfoAbi* e,const ComponentAddressesAbi* c,void* u){
         if(!e||!e->is_valid)return 1;
         auto& b=*(Logic*)u;
@@ -841,20 +1097,28 @@ struct Logic {
             }
             if(e->entity_type==PSDK_ENTITY_TYPE_PLAYER)return 1;
 
-            // 2b. Expedition Markers & Remnants for optimal explosive-chain planning!
+            // 2b. Expedition Markers & Remnants for optimal explosive-chain planning (cached path classification).
             if(e->entity_type==PSDK_ENTITY_TYPE_EXPEDITION_MARKER||
                e->entity_type==PSDK_ENTITY_TYPE_EXPEDITION_REMNANT){
                 if(b.mechExpedition&&!b.expDetonated&&d<=170*170&&b.nExpNodes<kMaxExpNodes){
                     bool isRem=(e->entity_type==PSDK_ENTITY_TYPE_EXPEDITION_REMNANT);
+                    EntityMeta* cm=b.getOrCreateMeta(e->id,e->address,e->path_addr,0,0);
                     int wt=isRem?2:1;
-                    if(e->path_addr){
-                        char ebuf[256]={};
-                        if(b.readStr(e->path_addr,ebuf,sizeof(ebuf))){
-                            if(isRem&&glob("*immune*",ebuf))return 1; // avoid immunity remnants
-                            if(!isRem&&(glob("*runic*",ebuf)||glob("*chest*",ebuf)||glob("*big*",ebuf)||glob("*skull*",ebuf)))wt=3;
+                    if(cm&&(cm->flags&MetaExpChecked)){
+                        ++b.metaCacheHits;
+                        wt=(int)cm->expWeight;
+                    }else{
+                        if(e->path_addr){
+                            ++b.metaCacheMisses;
+                            char ebuf[256]={};
+                            if(b.readStr(e->path_addr,ebuf,sizeof(ebuf))){
+                                if(isRem&&glob("*immune*",ebuf))wt=0; // avoid immunity remnants
+                                else if(!isRem&&(glob("*runic*",ebuf)||glob("*chest*",ebuf)||glob("*big*",ebuf)||glob("*skull*",ebuf)))wt=3;
+                            }
                         }
+                        if(cm){cm->flags|=MetaExpChecked;cm->expWeight=(uint8_t)wt;}
                     }
-                    b.expNodes[b.nExpNodes++]={p,wt,isRem};
+                    if(wt>0)b.expNodes[b.nExpNodes++]={p,wt,isRem};
                 }
                 return 1;
             }
@@ -875,12 +1139,36 @@ struct Logic {
                                  e->entity_type==PSDK_ENTITY_TYPE_UNIDENTIFIED||
                                  e->entity_type==PSDK_ENTITY_TYPE_RENDERABLE);
 
+            uintptr_t iconAddr=hasIcon?c->minimap_icon:0;
+            uintptr_t modsAddr=(c&&c->mods)?c->mods:0;
+            bool mightNeedMods=(e->rarity==0&&modsAddr&&b.h->components.read_mods&&
+                                (isChestOrShrine||hasIcon||e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT));
+            bool mightBeCheckpoint=(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT)||
+                                    (c&&(c->targetable||c->minimap_icon));
+            bool wantProbe=(d<=55*55&&c&&(c->targetable||c->minimap_icon||c->chest)&&!blockedType);
+            bool wantExpDet=(b.mechExpedition&&!b.expDetonated&&d<=150*150&&c&&c->targetable);
+
+            EntityMeta tmpMeta{};
+            EntityMeta* cm=(e->id&&(mightNeedMods||mightBeCheckpoint||wantHazard||wantProbe||wantExpDet||
+                                    (isInteractType&&!blockedType&&d<=150*150)))
+                               ?b.getOrCreateMeta(e->id,e->address,e->path_addr,iconAddr,modsAddr)
+                               :nullptr;
+            EntityMeta& meta=cm?*cm:tmpMeta;
+
             int effRarity=e->rarity;
-            if(effRarity==0&&c&&c->mods&&b.h->components.read_mods&&
-               (isChestOrShrine||hasIcon||e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT)){
-                ModsAbi md{};
-                if(b.h->components.read_mods(c->mods,&md)&&md.valid&&md.rarity>effRarity)
-                    effRarity=md.rarity;
+            if(mightNeedMods){
+                if(meta.flags&MetaModsChecked){
+                    ++b.metaCacheHits;
+                    if((int)meta.modsRarity>effRarity)effRarity=(int)meta.modsRarity;
+                }else{
+                    ++b.metaCacheMisses;
+                    ModsAbi md{};
+                    uint8_t mr=0;
+                    if(b.h->components.read_mods(modsAddr,&md)&&md.valid&&md.rarity>0)mr=(uint8_t)md.rarity;
+                    meta.modsRarity=mr;
+                    meta.flags|=MetaModsChecked;
+                    if((int)mr>effRarity)effRarity=(int)mr;
+                }
             }
             bool isValuableSubtype=(e->entity_subtype>=PSDK_ENTITY_SUBTYPE_CHEST_MAGIC&&
                                     e->entity_subtype<=PSDK_ENTITY_SUBTYPE_OMEN_CHEST);
@@ -895,46 +1183,51 @@ struct Logic {
                 ((e->entity_type==PSDK_ENTITY_TYPE_SHRINE||(c&&c->shrine))||
                  isValuable||hasIcon||anyMechanicOn);
             bool inRange=(d<=b.interactRange*b.interactRange);
-            bool allowScreenRare=(!inRange&&b.interactScreenRare&&isHighValueCand&&d<=150*150);
+            bool allowDistantHighVal=(!inRange&&b.interactScreenRare&&isHighValueCand&&d<=150*150);
             bool wantInteract=(b.interactEnabled||anyMechanicOn)&&!blockedType&&isInteractType&&allowSleep&&allowState&&
                               c&&(c->targetable||c->chest||c->shrine||hasIcon)&&
-                              e->id&&(inRange||allowScreenRare)&&
+                              e->id&&(inRange||allowDistantHighVal)&&
                               !b.isInteractIgnored(e->id,b.scanNow);
 
-            bool mightBeCheckpoint=(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT)||
-                                    (c&&(c->targetable||c->minimap_icon));
-            bool wantProbe=(d<=55*55&&c&&(c->targetable||c->minimap_icon||c->chest)&&!blockedType);
-
-            char buf[512]={};
-            bool hasPath=false;
-            if(e->path_addr&&(mightBeCheckpoint||wantHazard||wantInteract||wantProbe||
-                              (b.mechExpedition&&!b.expDetonated&&d<=150*150&&c&&c->targetable))){
-                hasPath=b.readStr(e->path_addr,buf,512);
-            }
-
-            char iconBuf[128]={};
-            bool hasIconPath=false;
-            if(hasIcon&&b.h->components.read_minimap_icon&&(mightBeCheckpoint||wantInteract||wantProbe)){
-                MinimapIconAbi mi{};
-                if(b.h->components.read_minimap_icon(c->minimap_icon,&mi)&&mi.valid&&mi.dat_row_addr){
-                    hasIconPath=b.readStr(mi.dat_row_addr,iconBuf,sizeof(iconBuf));
+            if(e->path_addr&&(mightBeCheckpoint||wantHazard||wantInteract||wantProbe||wantExpDet)){
+                if(meta.flags&MetaPathChecked){
+                    ++b.metaCacheHits;
+                }else{
+                    ++b.metaCacheMisses;
+                    char buf[512]={};
+                    if(b.readStr(e->path_addr,buf,512))populatePathMeta(meta,buf);
+                    else meta.flags|=MetaPathChecked;
                 }
             }
+
+            if(hasIcon&&b.h->components.read_minimap_icon&&(mightBeCheckpoint||wantInteract||wantProbe)){
+                if(meta.flags&MetaIconChecked){
+                    ++b.metaCacheHits;
+                }else{
+                    ++b.metaCacheMisses;
+                    char iconBuf[128]={};
+                    MinimapIconAbi mi{};
+                    if(b.h->components.read_minimap_icon(iconAddr,&mi)&&mi.valid&&mi.dat_row_addr&&
+                       b.readStr(mi.dat_row_addr,iconBuf,sizeof(iconBuf))){
+                        populateIconMeta(meta,iconBuf);
+                    }else{
+                        meta.flags|=MetaIconChecked;
+                    }
+                }
+            }
+
+            const uint32_t mf=meta.flags;
+            const bool hasPath=(mf&MetaHasPath)!=0;
+            const bool hasIconPath=(mf&MetaHasIconPath)!=0;
 
             // Record up to 6 closest targetable/icon/chest non-monster objects sorted by distance.
             if(wantProbe){
                 int dc=(int)sqrtf((float)high(0,d));
                 if(b.nProbes<kMaxProbes||dc<b.probes[kMaxProbes-1].distCells){
-                    const char* tail=buf;
-                    size_t blen=strlen(buf);
-                    if(blen>42)tail=buf+(blen-42);
-                    const char* itail=iconBuf;
-                    size_t ilen=strlen(iconBuf);
-                    if(ilen>22)itail=iconBuf+(ilen-22);
                     NearbyProbe np{e->id,e->entity_type,e->entity_subtype,e->entity_state,effRarity,dc,
                                    c->chest!=0,hasIcon,c->targetable!=0,{},{}};
-                    copyText(np.pathTail,sizeof(np.pathTail),tail);
-                    copyText(np.iconTail,sizeof(np.iconTail),itail);
+                    copyText(np.pathTail,sizeof(np.pathTail),meta.pathTail);
+                    copyText(np.iconTail,sizeof(np.iconTail),meta.iconTail);
                     int ins=low(b.nProbes,kMaxProbes-1);
                     while(ins>0&&b.probes[ins-1].distCells>dc){
                         b.probes[ins]=b.probes[ins-1];
@@ -946,14 +1239,14 @@ struct Logic {
             }
 
             // Checkpoints: track boss checkpoint & cursor-avoidance zones, and NEVER click them!
-            if((hasPath&&isCheckpointPath(buf))||(hasIconPath&&isCheckpointPath(iconBuf))){
-                if(!b.hasCheckpoint&&hasPath&&glob("Metadata/MiscellaneousObjects/Checkpoints/Checkpoint_Endgame_Boss*",buf)){
+            if(mf&MetaCheckpoint){
+                if(!b.hasCheckpoint&&(mf&MetaBossCheckpoint)){
                     b.checkpointPos=p;
                     b.hasCheckpoint=true;
                 }
                 if(d<=85*85&&b.nCheckpoints<kMaxCheckpoints){
                     float csx=0,csy=0;
-                    bool ok=b.h->render.world_to_screen(e->world_x,e->world_y,e->world_z,&csx,&csy)!=0&&
+                    bool ok=b.worldToScreenFast(e->world_x,e->world_y,e->world_z,csx,csy)&&
                             b.onScreenPoint(csx,csy);
                     b.checkpoints[b.nCheckpoints++]={p,csx,csy,ok};
                 }
@@ -962,70 +1255,74 @@ struct Logic {
 
             if(hasPath){
                 // Detect Expedition Detonator (start anchor for optimal explosive placement)
-                if(b.mechExpedition&&!b.expDetonated&&d<=150*150&&c&&c->targetable&&isExpeditionDetonatorPath(buf)){
+                if(wantExpDet&&(mf&MetaExpDetonator)){
                     TargetableAbi dtg{};
                     if(b.h->components.read_targetable(c->targetable,&dtg)&&dtg.valid&&dtg.is_targetable&&!dtg.hidden_from_player){
                         b.hasExpDetonator=true;
                         b.expDetonatorId=e->id;
                         b.expDetonatorPos=p;
                         float dsx=0,dsy=0;
-                        b.expDetonatorHasScreen=b.h->render.world_to_screen(e->world_x,e->world_y,e->world_z,&dsx,&dsy)&&b.safePoint(dsx,dsy);
+                        b.expDetonatorHasScreen=b.worldToScreenFast(e->world_x,e->world_y,e->world_z,dsx,dsy)&&b.safePoint(dsx,dsy);
                         b.expDetonatorX=dsx;b.expDetonatorY=dsy;
                     }
                     return 1;
                 }
-                if(wantHazard&&(containsCI(buf,"visibleservergroundeffect")||containsCI(buf,"ground_effects")||containsCI(buf,"volatile"))){
+                if(wantHazard&&(mf&MetaGroundEffectPath)){
                     float scale=(b.cachedScale>=1.f&&b.cachedScale<50.f)?b.cachedScale:10.87f;
-                    float rGrid=14.f;
-                    char typeName[32]={};
-                    bool skip=false;
-                    if(b.sdkHasGroundEffect&&e->address){
-                        GroundEffectAbi ge{};
-                        if(b.h->read_ground_effect(e->address,&ge)&&ge.valid){
-                            b.readWStrNarrow(ge.type_id_addr,typeName,sizeof(typeName));
-                            if(isFriendlyGroundEffect(typeName))skip=true;
-                            if(ge.radius>10.f)rGrid=clampf(ge.radius/scale,8.f,38.f);
+                    if(!(meta.flags&MetaGroundChecked)){
+                        meta.flags|=MetaGroundChecked;
+                        meta.hazardSkip=0;
+                        meta.hazardWorldRadius=0.f;
+                        meta.hazardType[0]=0;
+                        if(b.sdkHasGroundEffect&&e->address){
+                            GroundEffectAbi ge{};
+                            if(b.h->read_ground_effect(e->address,&ge)&&ge.valid){
+                                b.readWStrNarrow(ge.type_id_addr,meta.hazardType,sizeof(meta.hazardType));
+                                if(isFriendlyGroundEffect(meta.hazardType))meta.hazardSkip=1;
+                                meta.hazardWorldRadius=ge.radius;
+                            }
                         }
                     }
-                    if(!skip)b.addHazard(p,rGrid,e->world_x,e->world_y,e->world_z,typeName[0]?typeName:"GroundEffect");
+                    if(!meta.hazardSkip){
+                        float rGrid=(meta.hazardWorldRadius>10.f)?clampf(meta.hazardWorldRadius/scale,8.f,38.f):14.f;
+                        b.addHazard(p,rGrid,e->world_x,e->world_y,e->world_z,
+                                    meta.hazardType[0]?meta.hazardType:"GroundEffect");
+                    }
                     return 1;
                 }
             }
 
-            // 3. Nearby & on-screen world interactables & Endgame Mechanics (NO Vases/Pots/Urns/Breakables!).
+            // 3. Nearby & memory-known world interactables & Endgame Mechanics (NO Vases/Pots/Urns/Breakables!).
             if(wantInteract){
-                if(hasPath&&isExcludedInteractPath(buf,hasIcon,isValuable))return 1;
-                if(hasIconPath&&(isCheckpointPath(iconBuf)||containsCI(iconBuf,"waypoint")||
-                                 containsCI(iconBuf,"portal")||containsCI(iconBuf,"transition")||
-                                 containsCI(iconBuf,"door")||containsCI(iconBuf,"gate")||
-                                 containsCI(iconBuf,"npc")||containsCI(iconBuf,"vendor")||
-                                 containsCI(iconBuf,"stash")||
-                                 (isHardBreakablePath(iconBuf)&&!containsCI(iconBuf,"strongbox"))))return 1;
+                if(hasPath&&((mf&MetaExcludedBase)||
+                             ((mf&MetaHardBreakable)&&!(mf&MetaStrongbox))||
+                             ((mf&MetaSoftContainer)&&!isValuable&&!(mf&MetaLeagueSupply))))return 1;
+                if(hasIconPath&&(mf&MetaExcludedIconHard))return 1;
                 int kind=InteractNone;
                 bool highVal=false;
 
                 // --- Endgame Mechanics first ---
-                if(b.mechEssence&&hasPath&&isEssencePath(buf)&&c->targetable){
+                if(b.mechEssence&&(mf&MetaEssence)&&c->targetable){
                     kind=InteractEssence;highVal=true;
-                }else if(b.mechDelirium&&hasPath&&isDeliriumMirrorPath(buf)){
+                }else if(b.mechDelirium&&(mf&MetaDeliriumMirror)){
                     kind=InteractDelirium;highVal=true;
-                }else if(b.mechBreach&&hasPath&&isBreachWalkPath(buf)){
+                }else if(b.mechBreach&&(mf&MetaBreachWalk)){
                     kind=InteractWalkOver;highVal=true;
-                }else if(b.mechAbyss&&hasPath&&isAbyssWalkPath(buf)){
+                }else if(b.mechAbyss&&(mf&MetaAbyssWalk)){
                     kind=InteractWalkOver;highVal=true;
-                }else if(b.mechAbyss&&hasPath&&isAbyssChestPath(buf)){
+                }else if(b.mechAbyss&&(mf&MetaAbyssChest)){
                     if(!e->is_chest_opened){kind=InteractChest;highVal=true;}
-                }else if(b.mechRitual&&hasPath&&isRitualPath(buf)&&c->targetable){
+                }else if(b.mechRitual&&(mf&MetaRitual)&&c->targetable){
                     kind=InteractMechanic;highVal=true;
-                }else if(b.mechIncursion&&hasPath&&isIncursionPath(buf)&&c->targetable){
+                }else if(b.mechIncursion&&(mf&MetaIncursion)&&c->targetable){
                     kind=InteractMechanic;highVal=true;
                 }else if(b.interactEnabled){
                     // --- Standard World Interactables (Shrines, Supplies, Chests, Strongboxes, Breach Hands, Effigies) ---
-                    bool supplyPath=(hasPath&&isLeagueSupplyPath(buf))||(hasIconPath&&isLeagueSupplyPath(iconBuf));
+                    bool supplyPath=(mf&MetaLeagueSupply)!=0;
                     bool isChestEnt=(e->entity_type==PSDK_ENTITY_TYPE_CHEST||c->chest!=0);
                     bool iconSupply=hasIcon&&c->targetable&&
-                        (!hasIconPath||!isExcludedMinimapIcon(iconBuf))&&
-                        (!hasPath||(!isExcludedMinimapFallbackPath(buf)&&!isHardBreakablePath(buf)))&&
+                        (!hasIconPath||!(mf&MetaExcludedMinimapIcon))&&
+                        (!hasPath||(!(mf&MetaExcludedMinimapFallback)&&!(mf&MetaHardBreakable)))&&
                         (hasIconPath||isValuable||supplyPath||(!isChestEnt&&hasPath));
                     bool breachChest=(b.mechBreach&&e->entity_subtype==PSDK_ENTITY_SUBTYPE_BREACH_CHEST);
                     bool highValueChest=isValuable||supplyPath||iconSupply||breachChest;
@@ -1036,9 +1333,9 @@ struct Logic {
                         if(e->is_chest_opened)return 1;
                         if(highValueChest){
                             if(b.interactChests||breachChest){kind=InteractChest;highVal=true;}
-                        }else if(hasPath&&isSpecialInteractPath(buf)){
+                        }else if(mf&MetaSpecialInteract){
                             if(b.interactSpecial)kind=InteractSpecial;
-                        }else if(b.interactChests&&hasPath&&isKnownNormalChestPath(buf)){
+                        }else if(b.interactChests&&(mf&MetaKnownNormalChest)){
                             kind=InteractChest;
                         }
                     }else if(e->entity_type==PSDK_ENTITY_TYPE_AZMERI_WISP){
@@ -1046,9 +1343,9 @@ struct Logic {
                     }else if(c->targetable){
                         if(supplyPath||iconSupply||isValuable){
                             if(b.interactChests){kind=InteractChest;highVal=true;}
-                        }else if(hasPath&&!isExcludedMinimapFallbackPath(buf)&&isSpecialInteractPath(buf)){
+                        }else if(hasPath&&!(mf&MetaExcludedMinimapFallback)&&(mf&MetaSpecialInteract)){
                             if(b.interactSpecial)kind=InteractSpecial;
-                        }else if(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT&&hasPath&&!isExcludedMinimapFallbackPath(buf)&&isKnownNormalChestPath(buf)){
+                        }else if(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT&&hasPath&&!(mf&MetaExcludedMinimapFallback)&&(mf&MetaKnownNormalChest)){
                             if(b.interactChests)kind=InteractChest;
                         }
                     }
@@ -1072,12 +1369,38 @@ struct Logic {
            b.isEnemyIgnored(e->id,b.scanNow))return 1;
 
         int d=dist(b.player,p);
-
-        // Component-level verification BEFORE adding to Boss/Pack/Combat lists so untargetable
-        // arena-wall soldiers (e.g. Viper Napuatzi's spear-wall guards) or no-HP props NEVER
-        // fill hits[] or masquerade as high-density monster packs!
         int hpPool=e->hp_current+high(0,e->es_current);
+        bool isBoss=(e->entity_subtype==PSDK_ENTITY_SUBTYPE_PINNACLE_BOSS||
+                     e->entity_subtype==PSDK_ENTITY_SUBTYPE_POI_MONSTER||
+                     e->rarity>=3);
+        bool inCombatR=(d<=b.radius*b.radius);
         int verifyR=high(b.radius,150);
+        int essR=high(b.interactRange,150);
+        bool couldBeEssence=(b.mechEssence&&e->rarity>=1&&d<=essR*essR);
+
+        // Cached non-combat monster path rejection (spearwall / arenawall / targetdummy):
+        // checked once per monster lifetime instead of re-reading path strings every tick!
+        if(d<=verifyR*verifyR&&e->path_addr){
+            EntityMeta* mm=b.getOrCreateMeta(e->id,e->address,e->path_addr,0,0);
+            if(mm&&(mm->flags&MetaMonsterPathChecked)){
+                ++b.metaCacheHits;
+                if(mm->flags&MetaNonCombatMonster)return 1;
+            }else if(inCombatR||isBoss||d<=95*95){
+                ++b.metaCacheMisses;
+                char pbuf[256]={};
+                bool nonCombat=b.readStr(e->path_addr,pbuf,sizeof(pbuf))&&isNonCombatMonsterPath(pbuf);
+                if(mm){
+                    mm->flags|=MetaMonsterPathChecked;
+                    if(nonCombat)mm->flags|=MetaNonCombatMonster;
+                }
+                if(nonCombat)return 1;
+            }
+        }
+
+        bool hasCombatLos=inCombatR&&b.grid.clearSpellLine(b.player,p);
+
+        // Component-level verification BEFORE adding to Boss/Pack/Combat lists, while skipping
+        // expensive buff enumeration & redundant Life reads for distant/behind-wall Normal/Magic mobs!
         if(d<=verifyR*verifyR){
             PositionedAbi pos{};
             if(!b.h->components.read_positioned(c->positioned,&pos)||!pos.valid||pos.is_friendly)return 1;
@@ -1085,15 +1408,13 @@ struct Logic {
             if(!b.h->components.read_targetable(c->targetable,&tg)||!tg.valid||
                !tg.is_targetable||tg.hidden_from_player)return 1;
 
-            // Check buffs once: detect BOTH untargetable guards AND imprisoned Essence monsters!
+            // Enumerate buffs only for shootable combat targets, bosses, or potential Essence rares.
             bool buffBlocked=false,buffEssence=false;
-            int combR=high(b.radius,95);
-            if(c->buffs&&(d<=combR*combR||(e->rarity>=1&&b.mechEssence&&d<=150*150))){
+            if(c->buffs&&(hasCombatLos||isBoss||couldBeEssence)){
                 b.inspectEnemyBuffs(c->buffs,buffBlocked,buffEssence);
             }
 
-            // Imprisoned Essence monster (e.g. "Spiked Scuttler — imprisoned by powerful Essences"):
-            // cannot be damaged yet, so route it to Auto-Interact (InteractEssence) to click & release it!
+            // Imprisoned Essence monster: route to Auto-Interact (InteractEssence) to click & release it!
             if(buffEssence&&b.mechEssence&&!b.isInteractIgnored(e->id,b.scanNow)){
                 bool inRange=(d<=b.interactRange*b.interactRange);
                 if(inRange||(b.interactScreenRare&&d<=150*150)){
@@ -1104,22 +1425,15 @@ struct Logic {
 
             if(!tg.is_highlightable||buffBlocked)return 1;
 
-            if(c->life&&b.h->components.read_life){
+            if(c->life&&b.h->components.read_life&&(hasCombatLos||isBoss||e->hp_max<=0)){
                 LifeAbi lf{};
                 if(!b.h->components.read_life(c->life,&lf)||!lf.valid||
                    !lf.health.valid||lf.health.total<=1||lf.health.current<=0)return 1;
                 hpPool=lf.health.current+high(0,lf.energy_shield.current);
             }
-            if(d<=high(b.radius,95)*high(b.radius,95)&&e->path_addr){
-                char pbuf[256]={};
-                if(b.readStr(e->path_addr,pbuf,sizeof(pbuf))&&isNonCombatMonsterPath(pbuf))return 1;
-            }
         }
 
         // Track live Boss / Pinnacle Boss / POI Monster for direct navigation.
-        bool isBoss=(e->entity_subtype==PSDK_ENTITY_SUBTYPE_PINNACLE_BOSS||
-                     e->entity_subtype==PSDK_ENTITY_SUBTYPE_POI_MONSTER||
-                     e->rarity>=3);
         if(isBoss&&(!b.hasLiveBoss||d<dist(b.player,b.liveBossPos))){
             b.liveBossPos=p;
             b.hasLiveBoss=true;
@@ -1140,9 +1454,8 @@ struct Logic {
             }
         }
 
-        // Combat candidate check within cast radius.
-        if(d>b.radius*b.radius)return 1;
-        if(!b.grid.clearSpellLine(b.player,p))return 1;
+        // Combat candidate check within cast radius & spell LOS.
+        if(!hasCombatLos)return 1;
 
         // Strict rarity priority when in range: Unique/Boss (0) -> Rare (1) -> Magic (2) -> Normal (3).
         // Within the same rarity tier, focus the closest enemy (with 15% sticky hysteresis).
@@ -1157,7 +1470,7 @@ struct Logic {
         if(b.nHit==kMaxHits&&score>=b.hits[kMaxHits-1].score)return 1;
 
         float sx=0,sy=0;
-        if(!b.h->render.world_to_screen(e->world_x,e->world_y,e->world_z,&sx,&sy)||!b.safePoint(sx,sy))return 1;
+        if(!b.worldToScreenFast(e->world_x,e->world_y,e->world_z,sx,sy)||!b.safePoint(sx,sy))return 1;
 
         int i=low(b.nHit,kMaxHits-1);
         while(i>0&&b.hits[i-1].score>score){b.hits[i]=b.hits[i-1];--i;}
@@ -1169,17 +1482,17 @@ struct Logic {
 
     void tryAddInteract(const EntityInfoAbi* e,const ComponentAddressesAbi* c,Cell p,int d,bool inRange,int kind,bool highVal,int rarity=0){
         float sx=0,sy=0;
-        bool projected=h->render.world_to_screen(e->world_x,e->world_y,e->world_z,&sx,&sy)!=0;
-        bool onScreen=projected&&onScreenPoint(sx,sy);
+        bool projected=worldToScreenFast(e->world_x,e->world_y,e->world_z,sx,sy);
         bool hasSafeScreen=projected&&safePoint(sx,sy);
 
-        // Beyond interactRange: ONLY accept if it's a visible on-screen high-value object / mechanic!
-        if(!inRange&&!(highVal&&onScreen))return;
+        // Beyond interactRange: accept any memory-known high-value object / mechanic (up to 150c),
+        // even when off-screen! Walker routes via A* and waits for direct on-screen projection before clicking.
+        if(!inRange&&!highVal)return;
 
         Cell approach{};
         bool directLos=grid.clearInteractLine(player,p,approach);
         bool reachable=directLos;
-        if(!directLos&&highVal&&(onScreen||inRange)){
+        if(!directLos&&highVal){
             approach=p;
             reachable=grid.snap(approach,20);
         }
@@ -1381,7 +1694,7 @@ struct Logic {
                     if(len>maxLead){ldx*=maxLead/len;ldy*=maxLead/len;len=maxLead;}
                     if(len>=0.8f*scale){
                         float lx=0,ly=0;
-                        if(h->render.world_to_screen(chosen.wx+ldx,chosen.wy+ldy,chosen.wz,&lx,&ly)&&safePoint(lx,ly)){
+                        if(worldToScreenFast(chosen.wx+ldx,chosen.wy+ldy,chosen.wz,lx,ly)&&safePoint(lx,ly)){
                             aimX=lx;aimY=ly;aimLeadApplied=true;
                         }
                     }
@@ -1716,10 +2029,10 @@ struct Logic {
             float dz=(terrainZ(cur)-hPlayer)*zSign;
             if(!(dz>=-1500.f&&dz<=1500.f))dz=0.f;
             float sx=0,sy=0;
-            if(h->render.world_to_screen(
+            if(worldToScreenFast(
                 me.world_x+(cur.x-me.grid_x)*scale,
                 me.world_y+(cur.y-me.grid_y)*scale,
-                me.world_z+dz,&sx,&sy)){
+                me.world_z+dz,sx,sy)){
                 if(clampPointToSafeBox(sx,sy,outX,outY))return true;
             }
             cur={(cur.x+player.x)/2,(cur.y+player.y)/2};
@@ -1890,9 +2203,7 @@ struct Logic {
     void refreshPlayerTelemetry(U64 now){
         hostAutoActive=sdkHasHostAuto&&h->get_host_automation_active()!=0;
 
-        hasPlayerScreen=h->render.world_to_screen(
-            snap.player.world_x,snap.player.world_y,snap.player.world_z,
-            &playerScreenX,&playerScreenY)!=0;
+        calibrateLocalProjection(now);
 
         playerUsingAbility=false;
         playerMoving=false;
@@ -2267,6 +2578,7 @@ struct Logic {
         if(!h)return;
 
         refreshPlayerTelemetry(now);
+        if(snap.player.is_valid&&!(cachedScale>=1.f&&cachedScale<50.f))resolveScale();
 
         if(!active()){
             if(snap.is_town||snap.is_hideout||snap.vitals.is_town_or_hideout)status="In town / hideout";
@@ -2491,3 +2803,254 @@ struct Logic {
                (bossCheckpointReached?"Engaging map boss":"Navigating to boss");
     }
 };
+
+struct RoutePoint {
+    Cell p;
+    float z;
+};
+
+// Immutable per-tick snapshot published from Logic (worker thread or sync fallback)
+// to the render/input thread so DrawUI, DrawSettings, Marker.h, and InputDriver
+// never contend with live scanning, component reads, or A* pathfinding.
+struct PublishedFrame {
+    uint64_t seq=0;
+    uint64_t cmdAckSeq=0;
+    U64 updatedAt=0;
+    SnapshotAbi snap{};
+    bool inMap=false;
+    bool activeFlag=false;
+    bool hasGoal=false;
+    bool checkpoint=false;
+    bool hostAutoActive=false;
+    bool deathScreenOpen=false;
+    bool playerUsingAbility=false;
+    bool playerMoving=false;
+    int playerAnimId=0;
+    int gamePathNodes=0;
+    int barSkillCount=0;
+    SkillBarSlot barSlots[16]={};
+
+    char area[128]={};
+    char areaName[128]={};
+    const char* status="Idle";
+
+    Cell player{},goal{};
+    float goalZ=0.f;
+    int goalKind=GoalNone;
+    int intent=0;
+    float aimX=0,aimY=0;
+    unsigned aimId=0;
+    int aimRarity=0,aimTier=3;
+    bool hasPlayerScreen=false;
+    float playerScreenX=0,playerScreenY=0;
+    float cachedScale=0;
+    int localProjMode=0;
+
+    int nHazard=0;
+    Hazard hazards[Logic::kMaxHazards]={};
+    bool inHazard=false,incomingThreat=false,needKite=false,combatStrafe=false,shouldDodge=false;
+    int damageBurstPct=0;
+    bool hasKiteAim=false;
+    float kiteAimX=0,kiteAimY=0;
+
+    int nearbyLootCount=0;
+    unsigned lootPickedCount=0;
+    bool lootWaitActive=false;
+
+    int nInteract=0;
+    unsigned interactId=0;
+    int interactKind=InteractNone;
+    int interactDistSq=0;
+    int interactAttemptsCur=0;
+    float interactApproachX=0,interactApproachY=0;
+    bool hasInteractApproachScreen=false;
+    bool interactNeedsRoute=false;
+    bool interactHasDirectScreen=false;
+    bool interactHighValue=false;
+
+    int expAction=0;
+    int expTargetDistSq=0;
+    int expPlanCount=0;
+    int expPlanPlaced=0;
+    bool expDetonated=false;
+
+    static constexpr int kMaxRoutePts=64;
+    RoutePoint routePts[kMaxRoutePts]={};
+    int nRoutePts=0;
+    int routeState=0;
+    bool routeCoarseMode=false;
+    int routePathCount=0;
+
+    int radius=65;
+    bool kiteEnabled=true;
+    int kiteRange=32;
+    bool interactEnabled=true;
+    int interactRange=45;
+    bool lootYieldEnabled=true;
+    int lootRange=40;
+    bool avoidGroundEffects=true;
+
+    bool bossCheckpointReached=false;
+    int densePackCount=0;
+    int targetsCount=0,targetsRoomCount=0;
+    int roomsTotal=0,roomsMatched=0,tiles=0,matched=0;
+    bool sdkHasRooms=false,sdkHasGroundEffect=false,sdkHasActorAction=false;
+    bool sdkHasPathfinding=false,sdkHasHeightGrid=false,sdkHasHostAuto=false;
+    bool sdkHasUiFind=false,sdkHasInfoWindow=false,sdkHasOverlay=false,sdkHasEntityScanFlags=false;
+    int nProbes=0;
+    Logic::NearbyProbe probes[Logic::kMaxProbes]={};
+    unsigned metaCacheHits=0,metaCacheMisses=0;
+    unsigned localProjCalls=0,abiProjCalls=0;
+    unsigned workerTicks=0;
+    U64 workerLastMs=0;
+
+    bool active()const{return activeFlag;}
+
+    bool isSkillSlotReady(int slotIndex)const{
+        if(slotIndex<0||slotIndex>=16)return true;
+        const auto& s=barSlots[slotIndex];
+        if(!s.valid)return true;
+        if(!s.canBeUsed)return false;
+        if(s.maxUses>0&&s.activeCooldowns>=s.maxUses)return false;
+        return true;
+    }
+
+    const char* goalLabel()const{
+        switch(goalKind){
+            case GoalLiveBoss:   return "Boss entity";
+            case GoalCheckpoint: return "Boss checkpoint";
+            case GoalAreaRoom:   return "Boss room";
+            case GoalTile:       return "Boss tile";
+            case GoalMonster:    return "Monster pack";
+            case GoalFrontier:   return "Unexplored area";
+            case GoalInteract:   return "Chest / Supplies";
+            default:             return "None";
+        }
+    }
+
+    bool worldToScreenFast(const HostAbi* h,float wx,float wy,float wz,float& sx,float& sy)const{
+        if(localProjMode!=0)return Logic::projectMatrix(snap,localProjMode,wx,wy,wz,sx,sy);
+        if(!h||!h->render.world_to_screen)return false;
+        return h->render.world_to_screen(wx,wy,wz,&sx,&sy)!=0;
+    }
+};
+
+static inline void fillPublishedFrame(const Logic& b,PublishedFrame& out,uint64_t seq,uint64_t cmdAckSeq,U64 now,unsigned wTicks=0,U64 wLastMs=0){
+    out.seq=seq;
+    out.cmdAckSeq=cmdAckSeq;
+    out.updatedAt=now;
+    out.snap=b.snap;
+    out.inMap=b.inMap;
+    out.activeFlag=b.active();
+    out.hasGoal=b.hasGoal;
+    out.checkpoint=b.checkpoint;
+    out.hostAutoActive=b.hostAutoActive;
+    out.deathScreenOpen=b.deathScreenOpen;
+    out.playerUsingAbility=b.playerUsingAbility;
+    out.playerMoving=b.playerMoving;
+    out.playerAnimId=b.playerAnimId;
+    out.gamePathNodes=b.gamePathNodes;
+    out.barSkillCount=b.barSkillCount;
+    for(int i=0;i<16;++i)out.barSlots[i]=b.barSlots[i];
+
+    copyText(out.area,sizeof(out.area),b.area);
+    copyText(out.areaName,sizeof(out.areaName),b.areaName);
+    out.status=b.status?b.status:"Idle";
+
+    out.player=b.player;
+    out.goal=b.goal;
+    out.goalZ=b.hasGoal?b.terrainZ(b.goal):0.f;
+    out.goalKind=b.goalKind;
+    out.intent=b.intent;
+    out.aimX=b.aimX;out.aimY=b.aimY;
+    out.aimId=b.aimId;
+    out.aimRarity=b.aimRarity;out.aimTier=b.aimTier;
+    out.hasPlayerScreen=b.hasPlayerScreen;
+    out.playerScreenX=b.playerScreenX;out.playerScreenY=b.playerScreenY;
+    out.cachedScale=b.cachedScale;
+    out.localProjMode=b.localProjMode;
+
+    out.nHazard=b.nHazard;
+    for(int i=0;i<b.nHazard&&i<Logic::kMaxHazards;++i)out.hazards[i]=b.hazards[i];
+    out.inHazard=b.inHazard;
+    out.incomingThreat=b.incomingThreat;
+    out.needKite=b.needKite;
+    out.combatStrafe=b.combatStrafe;
+    out.shouldDodge=b.shouldDodge;
+    out.damageBurstPct=b.damageBurstPct;
+    out.hasKiteAim=b.hasKiteAim;
+    out.kiteAimX=b.kiteAimX;out.kiteAimY=b.kiteAimY;
+
+    out.nearbyLootCount=b.nearbyLootCount;
+    out.lootPickedCount=b.lootPickedCount;
+    out.lootWaitActive=b.lootWaitActive;
+
+    out.nInteract=b.nInteract;
+    out.interactId=b.interactId;
+    out.interactKind=b.interactKind;
+    out.interactDistSq=b.interactDistSq;
+    out.interactAttemptsCur=b.interactId?b.interactAttempts(b.interactId,now):0;
+    out.interactApproachX=b.interactApproachX;out.interactApproachY=b.interactApproachY;
+    out.hasInteractApproachScreen=b.hasInteractApproachScreen;
+    out.interactNeedsRoute=b.interactNeedsRoute;
+    out.interactHasDirectScreen=b.interactHasDirectScreen;
+    out.interactHighValue=b.interactHighValue;
+
+    out.expAction=b.expAction;
+    out.expTargetDistSq=b.expTargetDistSq;
+    out.expPlanCount=b.expPlanCount;
+    out.expPlanPlaced=b.expPlanPlaced;
+    out.expDetonated=b.expDetonated;
+
+    out.nRoutePts=0;
+    out.routeState=b.route?b.route->state:0;
+    out.routeCoarseMode=b.route?b.route->coarseMode:false;
+    out.routePathCount=b.route?b.route->pathCount():0;
+    if(b.inMap&&b.route&&out.routePathCount>=2){
+        const int n=out.routePathCount;
+        const int startIdx=low(b.route->index,n-1);
+        const int stride=high(1,startIdx/48);
+        for(int i=startIdx;i>=0&&out.nRoutePts<PublishedFrame::kMaxRoutePts;i-=stride){
+            Cell c=b.route->pathCell(i);
+            out.routePts[out.nRoutePts++]={c,b.terrainZ(c)};
+            if(i>0&&i<stride)i=stride;
+        }
+    }
+
+    out.radius=b.radius;
+    out.kiteEnabled=b.kiteEnabled;
+    out.kiteRange=b.kiteRange;
+    out.interactEnabled=b.interactEnabled;
+    out.interactRange=b.interactRange;
+    out.lootYieldEnabled=b.lootYieldEnabled;
+    out.lootRange=b.lootRange;
+    out.avoidGroundEffects=b.avoidGroundEffects;
+
+    out.bossCheckpointReached=b.bossCheckpointReached;
+    out.densePackCount=b.densePackCount;
+    out.targetsCount=b.targets.count;
+    out.targetsRoomCount=b.targets.roomCount;
+    out.roomsTotal=b.roomsTotal;
+    out.roomsMatched=b.roomsMatched;
+    out.tiles=b.tiles;
+    out.matched=b.matched;
+    out.sdkHasRooms=b.sdkHasRooms;
+    out.sdkHasGroundEffect=b.sdkHasGroundEffect;
+    out.sdkHasActorAction=b.sdkHasActorAction;
+    out.sdkHasPathfinding=b.sdkHasPathfinding;
+    out.sdkHasHeightGrid=b.sdkHasHeightGrid;
+    out.sdkHasHostAuto=b.sdkHasHostAuto;
+    out.sdkHasUiFind=b.sdkHasUiFind;
+    out.sdkHasInfoWindow=b.sdkHasInfoWindow;
+    out.sdkHasOverlay=b.sdkHasOverlay;
+    out.sdkHasEntityScanFlags=b.sdkHasEntityScanFlags;
+
+    out.nProbes=b.nProbes;
+    for(int i=0;i<b.nProbes&&i<Logic::kMaxProbes;++i)out.probes[i]=b.probes[i];
+    out.metaCacheHits=b.metaCacheHits;
+    out.metaCacheMisses=b.metaCacheMisses;
+    out.localProjCalls=b.localProjCalls;
+    out.abiProjCalls=b.abiProjCalls;
+    out.workerTicks=wTicks;
+    out.workerLastMs=wLastMs;
+}

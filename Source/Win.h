@@ -21,6 +21,9 @@ static_assert(sizeof(RGInput)==40 && sizeof(PluginInfoAbi)==56);
 // when HostAbi::size_bytes covers the full pointer extent).
 #define HAS_HOST_TAIL(h,field) ((h) && (h)->size_bytes >= offsetof(HostAbi, field) + sizeof((h)->field) && (h)->field != nullptr)
 
+struct SRWLOCK_ABI { void* ptr; };
+typedef DWORD (*ThreadProcFn)(void*);
+
 extern "C" {
 void* calloc(size_t,size_t);
 __declspec(dllimport) U64 GetTickCount64();
@@ -40,6 +43,14 @@ __declspec(dllimport) int MultiByteToWideChar(unsigned,DWORD,const char*,int,wch
 __declspec(dllimport) void ExitProcess(unsigned);
 __declspec(dllimport) unsigned GetPrivateProfileIntW(const wchar_t*,const wchar_t*,int,const wchar_t*);
 __declspec(dllimport) int WritePrivateProfileStringW(const wchar_t*,const wchar_t*,const wchar_t*,const wchar_t*);
+__declspec(dllimport) HANDLE CreateThread(void*,size_t,ThreadProcFn,void*,DWORD,DWORD*);
+__declspec(dllimport) DWORD WaitForSingleObject(HANDLE,DWORD);
+__declspec(dllimport) HANDLE CreateEventW(void*,int,int,const wchar_t*);
+__declspec(dllimport) int SetEvent(HANDLE);
+__declspec(dllimport) void Sleep(DWORD);
+__declspec(dllimport) void InitializeSRWLock(SRWLOCK_ABI*);
+__declspec(dllimport) void AcquireSRWLockExclusive(SRWLOCK_ABI*);
+__declspec(dllimport) void ReleaseSRWLockExclusive(SRWLOCK_ABI*);
 }
 void ImTextInitClassifiers();
 #ifndef WALKER_HOST_TEST
