@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="2.9.0";
+static constexpr char version[]="2.9.1";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -592,7 +592,7 @@ struct Walker final : PluginV6 {
         detachedFlag=0;stallCount=dodgeCount=interactCount=0;
         subscribeEvents();
         reload();
-        b.logInfo("Walker 2.9.0 enabled");
+        b.logInfo("Walker 2.9.1 enabled");
     }
 
     void OnDisable()override{

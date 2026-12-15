@@ -520,7 +520,7 @@ struct Logic {
 
     static bool isExcludedInteractPath(const char* path,bool hasIcon=false){
         if(!path||!path[0])return false;
-        if(glob("*townportal*",path)||glob("*portal_town*",path)||glob("*returnportal*",path)||
+        if(glob("*portal*",path)||
            glob("*waypoint*",path)||glob("*checkpoint*",path)||glob("*areatransition*",path)||
            glob("*stash*",path)||glob("*mapdevice*",path)||glob("*well*",path)||
            glob("*craftingbench*",path)||glob("*salvage*",path)||glob("*reforging*",path))return true;
@@ -564,8 +564,7 @@ struct Logic {
     static bool isBreachWalkPath(const char* path){
         if(!path||!path[0])return false;
         return glob("*breach*starter*",path)||glob("*breach*hand*",path)||
-               glob("*breach*object*",path)||glob("*breach*portal*",path)||
-               glob("*breach*spawner*",path);
+               glob("*breach*object*",path)||glob("*breach*spawner*",path);
     }
 
     static bool isRitualPath(const char* path){
@@ -593,9 +592,8 @@ struct Logic {
 
     static bool isIncursionPath(const char* path){
         if(!path||!path[0])return false;
-        if(glob("*exit*",path)||glob("*return*",path)||glob("*town*",path))return false;
-        return glob("*incursion*",path)||glob("*vaal_temple*",path)||
-               glob("*timeportal*",path)||glob("*chronicle*",path);
+        if(glob("*portal*",path)||glob("*exit*",path)||glob("*return*",path)||glob("*town*",path))return false;
+        return glob("*incursion*",path)||glob("*vaal_temple*",path)||glob("*chronicle*",path);
     }
 
     static bool isSpecialInteractPath(const char* path){

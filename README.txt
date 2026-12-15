@@ -1,4 +1,11 @@
-Walker 2.9.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 2.9.1     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 2.9.1
+- Disabled All Portals as Interactions:
+  * Broadened isExcludedInteractPath to unconditionally exclude all *portal* paths
+    (MultiplexPortal, MapPortal, TownPortal, BossPortal, HideoutPortal, TimePortal,
+    BreachPortal, etc.) and removed portal matchers from Breach and Incursion so
+    Walker never clicks or walks into a portal.
 
 What's new in 2.9.0
 - 7-Tier Optimal Priority Order:
@@ -207,7 +214,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.9.0 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 2.9.1 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.
