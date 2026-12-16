@@ -287,3 +287,39 @@ SUMMARY: 8 passed, 0 failed
   [PASS] Synchronous fallback produces identical PublishedFrame & combat behavior
   [PASS] OnDisable cleanly joins worker thread: ZERO host calls after disable
 === Walker 3.0.0 Tests: 32 passed, 0 failed ===
+
+=== Walker 3.0.1 Windows x64 checks under Wine ===
+PASS config path supplied
+PASS require isolated hotkey test folder
+PASS read all 86 enabled boss definitions
+PASS wildcard target
+PASS area-specific rule
+PASS map matching, native walkable+height grids and handle release
+PASS walk toward boss
+PASS grid conversion fallback
+PASS prioritize closest eligible enemy
+PASS skip allies, hidden, sleeping and dead
+PASS pause guard
+PASS death guard
+PASS endgame-only campaign guard
+PASS multiple boss tiles pick nearest candidate instead of freezing
+PASS endgame checkpoint priority
+PASS arrival stops walking
+PASS checkpoint protected on arrival
+PASS town portal and destination label protected
+PASS hideout guard published with clear space outside
+PASS skip overlapping chest and select clear alternative
+PASS movement clears overlapping guards
+PASS unnamed area transition protected
+PASS AreaGraph boss room navigation
+PASS frontier exploration fallback when no boss known
+PASS packed grid even and odd cells
+PASS A* detour and clear next waypoint
+PASS blocked destination
+PASS Hotkeys::label writes Mouse 4 into caller buffer
+PASS DLL metadata 3.0.1
+PASS native factory and virtual dispatch
+PASS inactive foreground layer left alone
+PASS no growth of full foreground buffers
+PASS bounded marker uses only existing capacity
+PASS native shutdown

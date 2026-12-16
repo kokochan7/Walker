@@ -143,6 +143,7 @@ enum EntityMetaFlags : uint32_t {
     MetaIncursion                 = 1u << 26,
     MetaSpecialInteract           = 1u << 27,
     MetaGroundEffectPath          = 1u << 28,
+    MetaPortal                   = 1u << 30,
     MetaStrongbox                 = 1u << 29,
 };
 
@@ -206,7 +207,22 @@ struct EntityMetaCache {
     }
 };
 
+// Cover both the object and the floating destination label above it.
+struct ClickGuards {
+    struct Mark { float sx,sy; };
+    Mark marks[32]{};
+    int count=0;
+    bool blocks(float x,float y)const{
+        for(int i=0;i<count;++i){
+            float dx=x-marks[i].sx,dy=y-marks[i].sy;
+            if(dx>=-120.f&&dx<=120.f&&dy>=-155.f&&dy<=70.f)return true;
+        }
+        return false;
+    }
+};
+
 struct Logic {
+    ClickGuards guards{};
     const HostAbi* h=nullptr;
     Targets targets{};
     Grid grid{};
@@ -338,14 +354,7 @@ struct Logic {
     static constexpr int kMaxProbes=6;
     NearbyProbe probes[kMaxProbes]={};
     int nProbes=0;
-    struct CheckpointMark {
-        Cell p;
-        float sx,sy;
-        bool hasScreen;
-    };
-    static constexpr int kMaxCheckpoints=8;
-    CheckpointMark checkpoints[kMaxCheckpoints]={};
-    int nCheckpoints=0;
+
     InteractCand interacts[kMaxInteract]={};
     int nInteract=0;
     InteractRecord interactRecs[kMaxInteractRec]={};
@@ -566,7 +575,7 @@ struct Logic {
         bossLastSeenAt=0;
         candCount=0;goalKind=GoalNone;
         roomsTotal=roomsMatched=0;roomRevision=0;
-        nHit=nHazard=nInteract=nProbes=nCheckpoints=nCurLoot=nPrevLoot=nPendingLoot=matched=tiles=intent=0;
+        nHit=nHazard=nInteract=nProbes=guards.count=nCurLoot=nPrevLoot=nPendingLoot=matched=tiles=intent=0;
         nExpNodes=0;hasExpDetonator=false;expDetonatorId=0;expDetonatorHasScreen=false;
         expPlanCount=expPlanPlaced=expPlanScore=expPlanNodeCount=0;expPlanReady=expDetonated=false;expAction=0;expTargetDistSq=0;
         seenLootHead=0;nearbyLootCount=0;lootWaitUntil=0;lootWaitActive=false;
@@ -736,6 +745,11 @@ struct Logic {
             }
         }
         return false;
+    }
+
+    static bool isPortalPath(const char* path){
+        return containsCI(path,"portal")||containsCI(path,"hideout")||
+               containsCI(path,"hide_out")||containsCI(path,"areatransition");
     }
 
     static bool isCheckpointPath(const char* path){
@@ -1022,6 +1036,7 @@ struct Logic {
         if(blen>42)tail=buf+(blen-42);
         copyText(m.pathTail,sizeof(m.pathTail),tail);
 
+        if(isPortalPath(buf))m.flags|=MetaPortal;
         if(isCheckpointPath(buf)){
             m.flags|=MetaCheckpoint;
             if(glob("Metadata/MiscellaneousObjects/Checkpoints/Checkpoint_Endgame_Boss*",buf))
@@ -1063,6 +1078,7 @@ struct Logic {
         if(ilen>22)itail=iconBuf+(ilen-22);
         copyText(m.iconTail,sizeof(m.iconTail),itail);
 
+        if(isPortalPath(iconBuf))m.flags|=MetaPortal;
         if(isCheckpointPath(iconBuf))m.flags|=MetaCheckpoint;
         if(isLeagueSupplyPath(iconBuf))m.flags|=MetaLeagueSupply;
         if(isExcludedMinimapIcon(iconBuf))m.flags|=MetaExcludedMinimapIcon;
@@ -1143,13 +1159,14 @@ struct Logic {
             uintptr_t modsAddr=(c&&c->mods)?c->mods:0;
             bool mightNeedMods=(e->rarity==0&&modsAddr&&b.h->components.read_mods&&
                                 (isChestOrShrine||hasIcon||e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT));
-            bool mightBeCheckpoint=(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT)||
+            bool transition=e->entity_type==PSDK_ENTITY_TYPE_AREA_TRANSITION||(c&&c->area_transition);
+            bool needsClickGuardScan=transition||(d<=100*100&&e->path_addr)||(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT)||
                                     (c&&(c->targetable||c->minimap_icon));
             bool wantProbe=(d<=55*55&&c&&(c->targetable||c->minimap_icon||c->chest)&&!blockedType);
             bool wantExpDet=(b.mechExpedition&&!b.expDetonated&&d<=150*150&&c&&c->targetable);
 
             EntityMeta tmpMeta{};
-            EntityMeta* cm=(e->id&&(mightNeedMods||mightBeCheckpoint||wantHazard||wantProbe||wantExpDet||
+            EntityMeta* cm=(e->id&&(mightNeedMods||needsClickGuardScan||wantHazard||wantProbe||wantExpDet||
                                     (isInteractType&&!blockedType&&d<=150*150)))
                                ?b.getOrCreateMeta(e->id,e->address,e->path_addr,iconAddr,modsAddr)
                                :nullptr;
@@ -1189,18 +1206,18 @@ struct Logic {
                               e->id&&(inRange||allowDistantHighVal)&&
                               !b.isInteractIgnored(e->id,b.scanNow);
 
-            if(e->path_addr&&(mightBeCheckpoint||wantHazard||wantInteract||wantProbe||wantExpDet)){
+            if(e->path_addr&&(needsClickGuardScan||wantHazard||wantInteract||wantProbe||wantExpDet)){
                 if(meta.flags&MetaPathChecked){
                     ++b.metaCacheHits;
                 }else{
                     ++b.metaCacheMisses;
                     char buf[512]={};
                     if(b.readStr(e->path_addr,buf,512))populatePathMeta(meta,buf);
-                    else meta.flags|=MetaPathChecked;
+                    // Retry transient read failures on the next scan.
                 }
             }
 
-            if(hasIcon&&b.h->components.read_minimap_icon&&(mightBeCheckpoint||wantInteract||wantProbe)){
+            if(hasIcon&&b.h->components.read_minimap_icon&&(needsClickGuardScan||wantInteract||wantProbe)){
                 if(meta.flags&MetaIconChecked){
                     ++b.metaCacheHits;
                 }else{
@@ -1210,8 +1227,6 @@ struct Logic {
                     if(b.h->components.read_minimap_icon(iconAddr,&mi)&&mi.valid&&mi.dat_row_addr&&
                        b.readStr(mi.dat_row_addr,iconBuf,sizeof(iconBuf))){
                         populateIconMeta(meta,iconBuf);
-                    }else{
-                        meta.flags|=MetaIconChecked;
                     }
                 }
             }
@@ -1238,17 +1253,17 @@ struct Logic {
                 }
             }
 
-            // Checkpoints: track boss checkpoint & cursor-avoidance zones, and NEVER click them!
-            if(mf&MetaCheckpoint){
+            // Keep boss navigation independent of interaction eligibility.
+            if(transition||(mf&(MetaCheckpoint|MetaPortal))){
                 if(!b.hasCheckpoint&&(mf&MetaBossCheckpoint)){
                     b.checkpointPos=p;
                     b.hasCheckpoint=true;
                 }
-                if(d<=85*85&&b.nCheckpoints<kMaxCheckpoints){
-                    float csx=0,csy=0;
-                    bool ok=b.worldToScreenFast(e->world_x,e->world_y,e->world_z,csx,csy)&&
-                            b.onScreenPoint(csx,csy);
-                    b.checkpoints[b.nCheckpoints++]={p,csx,csy,ok};
+                if(b.guards.count<(int)(sizeof(b.guards.marks)/sizeof(b.guards.marks[0]))){
+                    float x=0,y=0;
+                    if((b.worldToScreenFast(e->world_x,e->world_y,e->world_z,x,y)||b.projectCell(p,x,y))&&
+                       b.onScreenPoint(x,y))
+                        b.guards.marks[b.guards.count++]={x,y};
                 }
                 return 1;
             }
@@ -1800,32 +1815,21 @@ struct Logic {
         return false;
     }
 
-    void deflectAimFromCheckpoints(float& x,float& y)const{
-        if(nCheckpoints<=0)return;
-        float ox=hasPlayerScreen?playerScreenX:snap.screen_width*0.5f;
-        float oy=hasPlayerScreen?playerScreenY:snap.screen_height*0.47f;
-        for(int i=0;i<nCheckpoints;++i){
-            const auto& cp=checkpoints[i];
-            if(!cp.hasScreen)continue;
-            float dx=x-cp.sx,dy=y-cp.sy;
-            if(dx*dx+dy*dy>=68.f*68.f)continue;
-            float vx=cp.sx-ox,vy=cp.sy-oy;
-            float vlen=sqrtf(vx*vx+vy*vy);
-            float ux=(vlen>1.f)?(vx/vlen):1.f;
-            float uy=(vlen>1.f)?(vy/vlen):0.f;
-            float cx[3]={cp.sx-uy*82.f, cp.sx+uy*82.f, cp.sx-ux*82.f};
-            float cy[3]={cp.sy+ux*82.f, cp.sy-ux*82.f, cp.sy-uy*82.f};
-            float bestD=1e18f,bestX=x,bestY=y;
-            bool found=false;
-            for(int k=0;k<3;++k){
-                if(!safePoint(cx[k],cy[k]))continue;
-                float cdx=cx[k]-cp.sx,cdy=cy[k]-cp.sy;
-                if(cdx*cdx+cdy*cdy<68.f*68.f)continue;
-                float d=(cx[k]-x)*(cx[k]-x)+(cy[k]-y)*(cy[k]-y);
-                if(d<bestD){bestD=d;bestX=cx[k];bestY=cy[k];found=true;}
+    void deflectMovement(float& x,float& y)const{
+        if(!guards.blocks(x,y))return;
+        float best=1e18f,bx=x,by=y;
+        for(int i=0;i<guards.count;++i){
+            const auto& m=guards.marks[i];
+            float cx[]={m.sx-140,m.sx+140,x,x};
+            float cy[]={y,y,m.sy-175,m.sy+90};
+            for(int k=0;k<4;++k){
+                if(!safePoint(cx[k],cy[k])||guards.blocks(cx[k],cy[k]))continue;
+                float dx=cx[k]-x,dy=cy[k]-y;
+                float d=dx*dx+dy*dy;
+                if(d<best){best=d;bx=cx[k];by=cy[k];}
             }
-            if(found){x=bestX;y=bestY;}
         }
+        x=bx;y=by;
     }
 
     bool chooseInteract(U64 now,int tierFilter=0){
@@ -1890,6 +1894,7 @@ struct Logic {
 
             float sx=t.x,sy=t.y;
             if(!t.hasScreen&&!projectCell(t.p,sx,sy))continue;
+            if(guards.blocks(sx,sy))continue;
 
             aimX=sx;aimY=sy;aimId=t.id;
             interactId=t.id;
@@ -1901,7 +1906,7 @@ struct Logic {
             interactHighValue=t.highValue;
             interactNeedsRoute=(!t.directLos)||(effD>kInteractClickDist*kInteractClickDist&&!grid.clearLine(player,t.approach));
             hasInteractApproachScreen=projectCell(t.approach,interactApproachX,interactApproachY);
-            if(hasInteractApproachScreen)deflectAimFromCheckpoints(interactApproachX,interactApproachY);
+            if(hasInteractApproachScreen)deflectMovement(interactApproachX,interactApproachY);
             return true;
         }
         return false;
@@ -1931,7 +1936,7 @@ struct Logic {
             Cell stepCell{};
             if(route->step(grid,player,look,stepCell)){
                 hasInteractApproachScreen=projectCell(stepCell,interactApproachX,interactApproachY);
-                if(hasInteractApproachScreen)deflectAimFromCheckpoints(interactApproachX,interactApproachY);
+                if(hasInteractApproachScreen)deflectMovement(interactApproachX,interactApproachY);
             }
         }
         intent=3;
@@ -2653,7 +2658,7 @@ struct Logic {
         nHazard=0;
         nInteract=0;
         nProbes=0;
-        nCheckpoints=0;
+        guards.count=0;
         nMobNodes=0;
         nExpNodes=0;
         hasExpDetonator=false;
@@ -2796,7 +2801,7 @@ struct Logic {
             status="Adjusting view projection";
             return;
         }
-        deflectAimFromCheckpoints(aimX,aimY);
+        deflectMovement(aimX,aimY);
         intent=2;
         status=(goalKind==GoalFrontier)?"Exploring map":
                (goalKind==GoalMonster)?(hasDensePack?"Moving to dense pack":"Moving to monsters"):
@@ -2813,6 +2818,7 @@ struct RoutePoint {
 // to the render/input thread so DrawUI, DrawSettings, Marker.h, and InputDriver
 // never contend with live scanning, component reads, or A* pathfinding.
 struct PublishedFrame {
+    ClickGuards guards{};
     uint64_t seq=0;
     uint64_t cmdAckSeq=0;
     U64 updatedAt=0;
@@ -2940,6 +2946,7 @@ static inline void fillPublishedFrame(const Logic& b,PublishedFrame& out,uint64_
     out.cmdAckSeq=cmdAckSeq;
     out.updatedAt=now;
     out.snap=b.snap;
+    out.guards=b.guards;
     out.inMap=b.inMap;
     out.activeFlag=b.active();
     out.hasGoal=b.hasGoal;

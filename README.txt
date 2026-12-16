@@ -1,4 +1,10 @@
-Walker 3.0.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 3.0.1     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 3.0.1
+- Walker avoids clicking detected Town Portals, hideout entrances (including
+  Shoreline Hideout), area transitions and checkpoints. It also skips props
+  that overlap their on-screen labels and steers movement around these areas.
+- Boss checkpoints remain navigation landmarks.
 
 What's new in 3.0.0
 - Per-Entity Metadata Cache (Zero Repeat Static Reads):
@@ -266,7 +272,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.0 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.1 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

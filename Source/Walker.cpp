@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="3.0.0";
+static constexpr char version[]="3.0.1";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -296,7 +296,8 @@ struct InputDriver {
 
     // Interact with a world object (Chest, Shrine, Effigy, Supplies, Pot, etc.):
     // moves cursor onto the object and sends Left Click (interactKey==0) or custom Interact key.
-    bool interactAt(const SnapshotAbi& s,float aimX,float aimY,int interactKey,int holdMs,U64 now){
+    bool interactAt(const ClickGuards& guards,const SnapshotAbi& s,float aimX,float aimY,int interactKey,int holdMs,U64 now){
+        if(guards.blocks(aimX,aimY)){releaseAll();return false;}
         releaseCast();
         releaseMove();
         if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
@@ -384,7 +385,8 @@ struct InputDriver {
     }
 
     // Click-to-Move: continuously hold the Move key while steering cursor, or pulse-tap.
-    bool walkTo(const SnapshotAbi& s,float aimX,float aimY,int moveKey,bool holdMode,int holdMs,U64 now){
+    bool walkTo(const ClickGuards& guards,const SnapshotAbi& s,float aimX,float aimY,int moveKey,bool holdMode,int holdMs,U64 now){
+        if(guards.blocks(aimX,aimY)){releaseAll();return false;}
         releaseCast();
         if(pulsedKey||pulsedMouseBtn)return true;
         releaseWasd();
@@ -921,7 +923,7 @@ struct Walker final : PluginV6 {
         postReload();
         syncEntityScanFlags();
         if(cfg.backgroundWorker)startWorker();
-        b.logInfo("Walker 3.0.0 enabled");
+        b.logInfo("Walker 3.0.1 enabled");
     }
 
     void OnDisable()override{
@@ -1628,7 +1630,7 @@ struct Walker final : PluginV6 {
             }
             if(shouldEvadeOrKite&&!input.pulsedKey&&now>=nextMoveAt){
                 int moveKey='A'+cfg.move;
-                if(input.walkTo(liveSnap,view.kiteAimX,view.kiteAimY,moveKey,false,high(35,cfg.castHoldMs),now)){
+                if(input.walkTo(view.guards,liveSnap,view.kiteAimX,view.kiteAimY,moveKey,false,high(35,cfg.castHoldMs),now)){
                     nextMoveAt=now+(U64)low(cfg.moveDelay,140);
                 }
             }else if(!shouldEvadeOrKite){
@@ -1672,7 +1674,7 @@ struct Walker final : PluginV6 {
                     interactApproachAt=0;
                     interactStartAt=0;
                     if(now>=nextInteractAt&&!input.pulsedKey&&!input.pulsedMouseBtn){
-                        if(input.interactAt(liveSnap,view.aimX,view.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
+                        if(input.interactAt(view.guards,liveSnap,view.aimX,view.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
                             postInteractAttempt(view.interactId,now,view.interactHighValue);
                             nextInteractAt=now+400;
                             ++interactCount;
@@ -1713,7 +1715,7 @@ struct Walker final : PluginV6 {
             }
             int moveKey='A'+cfg.move;
             if(!cfg.holdToMove&&now<nextMoveAt)return;
-            if(input.walkTo(liveSnap,moveX,moveY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+            if(input.walkTo(view.guards,liveSnap,moveX,moveY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
                 if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
             }
             return;
@@ -1746,7 +1748,7 @@ struct Walker final : PluginV6 {
                     }
                     int moveKey='A'+cfg.move;
                     if(!cfg.holdToMove&&now<nextMoveAt)return;
-                    if(input.walkTo(liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+                    if(input.walkTo(view.guards,liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
                         if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
                     }
                     return;
@@ -1760,7 +1762,7 @@ struct Walker final : PluginV6 {
                         expNextActAt=now+180;
                     }
                 }else{
-                    if(input.interactAt(liveSnap,view.aimX,view.aimY,0,high(25,cfg.castHoldMs),now)){
+                    if(input.interactAt(view.guards,liveSnap,view.aimX,view.aimY,0,high(25,cfg.castHoldMs),now)){
                         postExpAdvance();
                         ++interactCount;
                         expPlaceStage=0;
@@ -1785,7 +1787,7 @@ struct Walker final : PluginV6 {
                     }
                     int moveKey='A'+cfg.move;
                     if(!cfg.holdToMove&&now<nextMoveAt)return;
-                    if(input.walkTo(liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+                    if(input.walkTo(view.guards,liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
                         if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
                     }
                     return;
@@ -1793,7 +1795,7 @@ struct Walker final : PluginV6 {
                 expApproachAt=0;
                 input.releaseMove();
                 if(now<expNextActAt||input.pulsedKey||input.pulsedMouseBtn)return;
-                if(input.interactAt(liveSnap,view.aimX,view.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
+                if(input.interactAt(view.guards,liveSnap,view.aimX,view.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
                     postExpDetonated();
                     ++interactCount;
                     expNextActAt=now+500;
@@ -1824,7 +1826,7 @@ struct Walker final : PluginV6 {
             }
             int moveKey='A'+cfg.move;
             if(!cfg.holdToMove&&now<nextMoveAt)return;
-            if(input.walkTo(liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
+            if(input.walkTo(view.guards,liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
                 if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
             }
             return;
