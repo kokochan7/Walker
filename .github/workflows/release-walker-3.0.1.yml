@@ -1,0 +1,25 @@
+name: Publish Walker 3.0.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-3.0.1.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo '5360535d80f2474ed339bf594019de7f63210d1abe3cc24c11d56b186f071ddc  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo 'c62e349c8dcc3ff66c7a8f203b29a03734db6052062376c89929d1b3a54d7515  Walker.dll' | sha256sum -c -
+          gh release create v3.0.1 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 3.0.1' --notes 'Walker avoids clicking detected Town Portals, Shoreline Hideout entrances, area transitions and checkpoints. It skips overlapping interaction targets and steers around protected areas while retaining boss checkpoint navigation. All 34 automated checks passed under Wine. Live gameplay has not been tested.'
