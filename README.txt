@@ -1,4 +1,19 @@
-Walker 3.0.1     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 3.0.2     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 3.0.2
+- Walker ignores boss checkpoints as destinations. Boss navigation still uses
+  live bosses, boss rooms and matching terrain tiles.
+- Walker pauses automatic interaction, including Expedition, within 32 cells
+  of a detected portal, hideout entrance, transition, waypoint or checkpoint.
+  It waits 350 ms after leaving and skips props within that radius of the
+  travel object. Nearby chests may need to be opened manually.
+- A minimap marker or rarity alone no longer qualifies an unidentified object
+  as a chest. Walker also checks terrain paths and avoids overlapping labels.
+- Click to Move now holds the Move Only key continuously. The old tap setting
+  is ignored. Bind the selected key to Move Only in the game. Close enemies
+  trigger one retreat of up to 750 ms per approach, with hazard escape taking
+  priority. WASD steering follows the route independently of floating labels.
+- Short route repairs can now complete without stopping between scans.
 
 What's new in 3.0.1
 - Walker avoids clicking detected Town Portals, hideout entrances (including
@@ -272,7 +287,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.1 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.2 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

@@ -96,8 +96,8 @@ struct SkillBarSlot {
 };
 
 enum NavMode : int {
-    NavAuto = 0,         // Explore -> High-Density Packs -> Boss (with Boss Checkpoint lock)
-    NavBossOnly = 1,     // Boss/Room/Tile/Checkpoint only
+    NavAuto = 0,         // Explore -> High-Density Packs -> Boss
+    NavBossOnly = 1,     // Boss/Room/Tile only
     NavClearExplore = 2, // Monsters -> Unexplored Frontier
     NavCombatOnly = 3,   // Combat casting only (no walking)
 };
@@ -105,7 +105,6 @@ enum NavMode : int {
 enum GoalKind : int {
     GoalNone = 0,
     GoalLiveBoss = 1,
-    GoalCheckpoint = 2,
     GoalAreaRoom = 3,
     GoalTile = 4,
     GoalMonster = 5,
@@ -124,7 +123,6 @@ enum EntityMetaFlags : uint32_t {
     MetaMonsterPathChecked        = 1u << 7,
     MetaNonCombatMonster          = 1u << 8,
     MetaCheckpoint                = 1u << 9,
-    MetaBossCheckpoint            = 1u << 10,
     MetaExpDetonator              = 1u << 11,
     MetaHardBreakable             = 1u << 12,
     MetaSoftContainer             = 1u << 13,
@@ -143,8 +141,8 @@ enum EntityMetaFlags : uint32_t {
     MetaIncursion                 = 1u << 26,
     MetaSpecialInteract           = 1u << 27,
     MetaGroundEffectPath          = 1u << 28,
-    MetaPortal                   = 1u << 30,
     MetaStrongbox                 = 1u << 29,
+    MetaPortal                    = 1u << 30,
 };
 
 struct EntityMeta {
@@ -154,6 +152,8 @@ struct EntityMeta {
     uintptr_t pathAddr;
     uintptr_t iconAddr;
     uintptr_t modsAddr;
+    uintptr_t terrainPathAddr;
+    bool travelTerrain;
     uint32_t flags;
     uint8_t modsRarity;
     uint8_t expWeight;
@@ -212,10 +212,47 @@ struct ClickGuards {
     struct Mark { float sx,sy; };
     Mark marks[32]{};
     int count=0;
+    float scale=1.f;
+    U64 resumeAt=0;
+    bool suppressed=false;
+
+    void beginScan(U64 now,int height){
+        count=0;
+        scale=clampf(height/1080.f,1.f,3.f);
+        suppressed=now<resumeAt;
+    }
+    void suppressInteractions(U64 now){
+        suppressed=true;
+        resumeAt=now+350; // bridge brief losses of the entity during scans
+    }
+    bool blocksInteraction(float x,float y)const{
+        return suppressed||blocks(x,y);
+    }
+    // Slide the move-only cursor along the intended heading before trying
+    // sideways offsets. Never reverse the player to dodge a floating label.
+    bool steer(float ox,float oy,float& x,float& y,int width,int height)const{
+        if(!blocks(x,y))return true;
+        float dx=x-ox,dy=y-oy;
+        float len=sqrtf(dx*dx+dy*dy);
+        if(len<1.f)return false;
+        dx/=len;dy/=len;
+        for(int i=1;i<=12;++i){
+            float offset=i*32.f*scale;
+            float cx[]={x+dx*offset,x-dx*offset,x-dy*offset,x+dy*offset};
+            float cy[]={y+dy*offset,y-dy*offset,y+dx*offset,y-dx*offset};
+            for(int k=0;k<4;++k){
+                if(k==1&&len-offset<40.f)continue;
+                if(cx[k]<=width*.06f||cx[k]>=width*.94f||cy[k]<=height*.08f||cy[k]>=height*.82f)continue;
+                if(blocks(cx[k],cy[k]))continue;
+                x=cx[k];y=cy[k];return true;
+            }
+        }
+        return false;
+    }
     bool blocks(float x,float y)const{
         for(int i=0;i<count;++i){
             float dx=x-marks[i].sx,dy=y-marks[i].sy;
-            if(dx>=-120.f&&dx<=120.f&&dy>=-155.f&&dy<=70.f)return true;
+            if(fabsf(dx)<=155.f*scale&&dy>=-195.f*scale&&dy<=85.f*scale)return true;
         }
         return false;
     }
@@ -223,6 +260,16 @@ struct ClickGuards {
 
 struct Logic {
     ClickGuards guards{};
+    // Do not approach a prop beside a travel object only to turn back when
+    // the player reaches the no-interaction radius.
+    Cell travelObjects[32]{};
+    int nTravelObjects=0;
+    bool nearTravelObject(Cell p)const{
+        for(int i=0;i<nTravelObjects;++i){
+            if(dist(travelObjects[i],p)<=32*32)return true;
+        }
+        return false;
+    }
     const HostAbi* h=nullptr;
     Targets targets{};
     Grid grid{};
@@ -234,7 +281,7 @@ struct Logic {
     char areaName[128]={};
     U64 zone=0,lastScan=0,gridRetry=0,skillScanAt=0,uiScanAt=0;
     U64 roomRevision=0;
-    bool inMap=false,hasGoal=false,checkpoint=false,ambiguous=false;
+    bool inMap=false,hasGoal=false,ambiguous=false;
     bool areaDirty=false; // set by EventsService AREA_CHANGE callback
     bool endgameOnly=false;
     int navMode=NavAuto;
@@ -342,7 +389,6 @@ struct Logic {
     static constexpr int kMaxInteract=12;
     static constexpr int kMaxInteractRec=64;
     static constexpr int kInteractClickDist=20;    // cells from prop/walkable edge within which clicking works
-    static constexpr int kCheckpointArriveDist=20; // stop ~20 cells from a checkpoint — never click it
     bool hasImmediateEnemy=false;
     struct NearbyProbe {
         unsigned id;
@@ -393,7 +439,7 @@ struct Logic {
     Cell expTargetCell{};
     int expTargetDistSq=0;
 
-    // Goal tracking, travel momentum (anti-backtrack), mob density clusters, and boss checkpoint lock
+    // Goal tracking, travel momentum (anti-backtrack), mob density clusters,
     static constexpr int kMaxCands=8;
     static constexpr int kMaxMobNodes=48;
     GoalCand cands[kMaxCands]={};
@@ -403,14 +449,12 @@ struct Logic {
     Cell prevTrackPos{};
     bool hasTrackPos=false;
     float headX=0.f,headY=0.f;
-    Cell liveBossPos{},checkpointPos{},nearestMonsterPos{},densePackPos{};
-    bool hasLiveBoss=false,hasCheckpoint=false,hasNearestMonster=false,hasDensePack=false;
+    Cell liveBossPos{},nearestMonsterPos{},densePackPos{};
+    bool hasLiveBoss=false,hasNearestMonster=false,hasDensePack=false;
     int nearestMonsterDist=0x3fffffff;
     int densePackWeight=0,densePackCount=0;
     MobNode mobNodes[kMaxMobNodes]={};
     int nMobNodes=0;
-    bool bossCheckpointReached=false,bossWasLive=false,bossDefeated=false;
-    U64 bossLastSeenAt=0;
     int roomsTotal=0,roomsMatched=0;
 
     // Combat candidates, zero-damage prop watchdog, & predictive target-lead telemetry
@@ -566,16 +610,16 @@ struct Logic {
         if(route)route->reset();
         if(metaCache)metaCache->clear();
         area[0]=0;areaName[0]=0;
-        hasGoal=checkpoint=ambiguous=inMap=false;
-        hasLiveBoss=hasCheckpoint=hasNearestMonster=hasDensePack=false;
+        hasGoal=ambiguous=inMap=false;
+        hasLiveBoss=hasNearestMonster=hasDensePack=false;
         nearestMonsterDist=0x3fffffff;
         densePackWeight=densePackCount=nMobNodes=0;
         hasTrackPos=false;headX=headY=0.f;
-        bossCheckpointReached=bossWasLive=bossDefeated=false;
-        bossLastSeenAt=0;
         candCount=0;goalKind=GoalNone;
         roomsTotal=roomsMatched=0;roomRevision=0;
-        nHit=nHazard=nInteract=nProbes=guards.count=nCurLoot=nPrevLoot=nPendingLoot=matched=tiles=intent=0;
+        guards=ClickGuards{};
+        nTravelObjects=0;
+        nHit=nHazard=nInteract=nProbes=nCurLoot=nPrevLoot=nPendingLoot=matched=tiles=intent=0;
         nExpNodes=0;hasExpDetonator=false;expDetonatorId=0;expDetonatorHasScreen=false;
         expPlanCount=expPlanPlaced=expPlanScore=expPlanNodeCount=0;expPlanReady=expDetonated=false;expAction=0;expTargetDistSq=0;
         seenLootHead=0;nearbyLootCount=0;lootWaitUntil=0;lootWaitActive=false;
@@ -639,7 +683,7 @@ struct Logic {
         auto& b=*(Logic*)user;
         if(!room||!room->name)return 1;
         ++b.roomsTotal;
-        if(!b.targets.matchesRoom(room->name,b.area))return 1;
+        if(isCheckpointPath(room->name)||!b.targets.matchesRoom(room->name,b.area))return 1;
         int gx=int(room->grid_x+0.5f),gy=int(room->grid_y+0.5f);
         if(gx<=0&&gy<=0&&(room->max_tile_x>0||room->max_tile_y>0)){
             gx=((room->min_tile_x+room->max_tile_x)/2)*23+11;
@@ -657,7 +701,7 @@ struct Logic {
         if(!loc)return 1;
         ++b.tiles;
         char path[512];
-        if(!b.readStr(loc->path_addr,path,512)||!b.targets.matches(path,b.area))return 1;
+        if(!b.readStr(loc->path_addr,path,512)||isCheckpointPath(path)||!b.targets.matches(path,b.area))return 1;
         if(loc->tile_x<0||loc->tile_y<0||loc->tile_x>360||loc->tile_y>360)return 1;
         Cell p{loc->tile_x*23+11,loc->tile_y*23+11};
         if(loc->x>=0&&loc->y>=0&&loc->x<b.grid.w&&loc->y<b.grid.h&&
@@ -706,7 +750,6 @@ struct Logic {
         }
         hasGoal=true;
         goalKind=kind;
-        checkpoint=(kind==GoalCheckpoint);
     }
 
     void addHazard(Cell p,float rGrid,float wx,float wy,float wz,const char* typeName){
@@ -749,13 +792,15 @@ struct Logic {
 
     static bool isPortalPath(const char* path){
         return containsCI(path,"portal")||containsCI(path,"hideout")||
-               containsCI(path,"hide_out")||containsCI(path,"areatransition");
+               containsCI(path,"hide_out")||containsCI(path,"hide out")||
+               containsCI(path,"waypoint")||containsCI(path,"areatransition")||
+               containsCI(path,"area_transition")||containsCI(path,"mapreturn");
     }
 
     static bool isCheckpointPath(const char* path){
         if(!path||!path[0])return false;
         return containsCI(path,"checkpoint")||containsCI(path,"check_point")||
-               containsCI(path,"respawnpoint")||containsCI(path,"respawn_point");
+               containsCI(path,"check point")||containsCI(path,"respawnpoint")||containsCI(path,"respawn_point");
     }
 
     static bool isHardBreakablePath(const char* path){
@@ -1037,11 +1082,7 @@ struct Logic {
         copyText(m.pathTail,sizeof(m.pathTail),tail);
 
         if(isPortalPath(buf))m.flags|=MetaPortal;
-        if(isCheckpointPath(buf)){
-            m.flags|=MetaCheckpoint;
-            if(glob("Metadata/MiscellaneousObjects/Checkpoints/Checkpoint_Endgame_Boss*",buf))
-                m.flags|=MetaBossCheckpoint;
-        }
+        if(isCheckpointPath(buf))m.flags|=MetaCheckpoint;
         if(isExpeditionDetonatorPath(buf))m.flags|=MetaExpDetonator;
         if(containsCI(buf,"visibleservergroundeffect")||containsCI(buf,"ground_effects")||containsCI(buf,"volatile"))
             m.flags|=MetaGroundEffectPath;
@@ -1078,7 +1119,7 @@ struct Logic {
         if(ilen>22)itail=iconBuf+(ilen-22);
         copyText(m.iconTail,sizeof(m.iconTail),itail);
 
-        if(isPortalPath(iconBuf))m.flags|=MetaPortal;
+        if(isPortalPath(iconBuf)||containsCI(iconBuf,"transition")||containsCI(iconBuf,"entrance")||containsCI(iconBuf,"exit"))m.flags|=MetaPortal;
         if(isCheckpointPath(iconBuf))m.flags|=MetaCheckpoint;
         if(isLeagueSupplyPath(iconBuf))m.flags|=MetaLeagueSupply;
         if(isExcludedMinimapIcon(iconBuf))m.flags|=MetaExcludedMinimapIcon;
@@ -1253,12 +1294,25 @@ struct Logic {
                 }
             }
 
-            // Keep boss navigation independent of interaction eligibility.
-            if(transition||(mf&(MetaCheckpoint|MetaPortal))){
-                if(!b.hasCheckpoint&&(mf&MetaBossCheckpoint)){
-                    b.checkpointPos=p;
-                    b.hasCheckpoint=true;
+            // A transition can be identified only by its terrain asset, even
+            // when the entity path and minimap row are generic or unreadable.
+            bool protectedObject=transition||(mf&(MetaCheckpoint|MetaPortal));
+            if(!protectedObject&&e->tgt_path_addr&&(wantInteract||wantExpDet||d<=45*45)){
+                if(meta.terrainPathAddr!=e->tgt_path_addr){
+                    char tgt[512]={};
+                    if(b.readStr(e->tgt_path_addr,tgt,sizeof(tgt))){
+                        meta.terrainPathAddr=e->tgt_path_addr;
+                        meta.travelTerrain=isPortalPath(tgt)||isCheckpointPath(tgt);
+                    }
                 }
+                protectedObject=meta.terrainPathAddr==e->tgt_path_addr&&meta.travelTerrain;
+            }
+            if(protectedObject){
+                // Label placement can shift independently of the projected model.
+                // Near a travel object, never issue an interaction, even on a bad projection.
+                if(d<=32*32)b.guards.suppressInteractions(b.scanNow);
+                if(d<=185*185&&b.nTravelObjects<(int)(sizeof(b.travelObjects)/sizeof(Cell)))
+                    b.travelObjects[b.nTravelObjects++]=p;
                 if(b.guards.count<(int)(sizeof(b.guards.marks)/sizeof(b.guards.marks[0]))){
                     float x=0,y=0;
                     if((b.worldToScreenFast(e->world_x,e->world_y,e->world_z,x,y)||b.projectCell(p,x,y))&&
@@ -1334,11 +1388,9 @@ struct Logic {
                 }else if(b.interactEnabled){
                     // --- Standard World Interactables (Shrines, Supplies, Chests, Strongboxes, Breach Hands, Effigies) ---
                     bool supplyPath=(mf&MetaLeagueSupply)!=0;
-                    bool isChestEnt=(e->entity_type==PSDK_ENTITY_TYPE_CHEST||c->chest!=0);
-                    bool iconSupply=hasIcon&&c->targetable&&
-                        (!hasIconPath||!(mf&MetaExcludedMinimapIcon))&&
-                        (!hasPath||(!(mf&MetaExcludedMinimapFallback)&&!(mf&MetaHardBreakable)))&&
-                        (hasIconPath||isValuable||supplyPath||(!isChestEnt&&hasPath));
+                    bool iconSupply=hasIconPath&&c->targetable&&
+                        !(mf&MetaExcludedMinimapIcon)&&
+                        (!hasPath||(!(mf&MetaExcludedMinimapFallback)&&!(mf&MetaHardBreakable)));
                     bool breachChest=(b.mechBreach&&e->entity_subtype==PSDK_ENTITY_SUBTYPE_BREACH_CHEST);
                     bool highValueChest=isValuable||supplyPath||iconSupply||breachChest;
 
@@ -1356,12 +1408,12 @@ struct Logic {
                     }else if(e->entity_type==PSDK_ENTITY_TYPE_AZMERI_WISP){
                         if(b.interactSpecial)kind=InteractSpecial;
                     }else if(c->targetable){
-                        if(supplyPath||iconSupply||isValuable){
+                        // Rarity and a minimap marker alone do not identify a container.
+                        if(hasPath&&!(mf&MetaExcludedMinimapFallback)&&
+                           ((mf&MetaKnownNormalChest)||isValuableSubtype)){
                             if(b.interactChests){kind=InteractChest;highVal=true;}
                         }else if(hasPath&&!(mf&MetaExcludedMinimapFallback)&&(mf&MetaSpecialInteract)){
                             if(b.interactSpecial)kind=InteractSpecial;
-                        }else if(e->entity_type==PSDK_ENTITY_TYPE_OTHER_IMPORTANT&&hasPath&&!(mf&MetaExcludedMinimapFallback)&&(mf&MetaKnownNormalChest)){
-                            if(b.interactChests)kind=InteractChest;
                         }
                     }
                 }
@@ -1815,23 +1867,6 @@ struct Logic {
         return false;
     }
 
-    void deflectMovement(float& x,float& y)const{
-        if(!guards.blocks(x,y))return;
-        float best=1e18f,bx=x,by=y;
-        for(int i=0;i<guards.count;++i){
-            const auto& m=guards.marks[i];
-            float cx[]={m.sx-140,m.sx+140,x,x};
-            float cy[]={y,y,m.sy-175,m.sy+90};
-            for(int k=0;k<4;++k){
-                if(!safePoint(cx[k],cy[k])||guards.blocks(cx[k],cy[k]))continue;
-                float dx=cx[k]-x,dy=cy[k]-y;
-                float d=dx*dx+dy*dy;
-                if(d<best){best=d;bx=cx[k];by=cy[k];}
-            }
-        }
-        x=bx;y=by;
-    }
-
     bool chooseInteract(U64 now,int tierFilter=0){
         interactId=0;
         interactKind=InteractNone;
@@ -1839,11 +1874,11 @@ struct Logic {
         hasInteractApproachScreen=false;
         interactHasDirectScreen=false;
         interactHighValue=false;
-        if(nInteract<=0)return false;
+        if(guards.suppressed||nInteract<=0)return false;
 
         for(int i=0;i<nInteract;++i){
             const InteractCand& t=interacts[i];
-            if(isInteractIgnored(t.id,now))continue;
+            if(isInteractIgnored(t.id,now)||nearTravelObject(t.p))continue;
             int effD=low(t.d,t.approachD);
             if(!matchesInteractTier(t.kind,effD,tierFilter))continue;
             // In Combat-Only mode, never walk toward distant props — only click if already in reach.
@@ -1894,7 +1929,7 @@ struct Logic {
 
             float sx=t.x,sy=t.y;
             if(!t.hasScreen&&!projectCell(t.p,sx,sy))continue;
-            if(guards.blocks(sx,sy))continue;
+            if(guards.blocksInteraction(sx,sy))continue;
 
             aimX=sx;aimY=sy;aimId=t.id;
             interactId=t.id;
@@ -1906,7 +1941,6 @@ struct Logic {
             interactHighValue=t.highValue;
             interactNeedsRoute=(!t.directLos)||(effD>kInteractClickDist*kInteractClickDist&&!grid.clearLine(player,t.approach));
             hasInteractApproachScreen=projectCell(t.approach,interactApproachX,interactApproachY);
-            if(hasInteractApproachScreen)deflectMovement(interactApproachX,interactApproachY);
             return true;
         }
         return false;
@@ -1936,7 +1970,6 @@ struct Logic {
             Cell stepCell{};
             if(route->step(grid,player,look,stepCell)){
                 hasInteractApproachScreen=projectCell(stepCell,interactApproachX,interactApproachY);
-                if(hasInteractApproachScreen)deflectMovement(interactApproachX,interactApproachY);
             }
         }
         intent=3;
@@ -2055,7 +2088,7 @@ struct Logic {
     void evaluateKiteAndDodge(bool hasEnemy){
         inHazard=false;
         hasKiteAim=false;
-        needKite=false;
+        bool retreating=needKite;
         combatStrafe=false;
         shouldDodge=false;
         dodgeReason=nullptr;
@@ -2070,7 +2103,9 @@ struct Logic {
             }
         }
 
-        needKite=kiteEnabled&&hasEnemy&&(closestEnemyDistSq<kiteRange*kiteRange);
+        // Finish a retreat several cells beyond the trigger to avoid toggling every scan.
+        int retreatRange=kiteRange+(retreating?6:0);
+        needKite=kiteEnabled&&hasEnemy&&closestEnemyDistSq<retreatRange*retreatRange;
         combatStrafe=kiteEnabled&&kiteAlwaysStrafe&&hasEnemy&&!needKite;
 
         if(dodgeEnabled){
@@ -2282,10 +2317,6 @@ struct Logic {
             setGoal(liveBossPos,GoalLiveBoss);
             return;
         }
-        if(hasCheckpoint){
-            setGoal(checkpointPos,GoalCheckpoint);
-            return;
-        }
         int bestIdx=-1,bestD=0x3fffffff;
         for(int i=0;i<candCount;++i){
             if(cands[i].visited)continue;
@@ -2344,24 +2375,6 @@ struct Logic {
         }
     }
 
-    void updateBossLock(U64 now){
-        if(hasLiveBoss){
-            bossLastSeenAt=now;
-            if(dist(player,liveBossPos)<=85*85||bossCheckpointReached){
-                bossCheckpointReached=true;
-                bossWasLive=true;
-                bossDefeated=false;
-            }
-        }
-        if(hasCheckpoint&&dist(player,checkpointPos)<=45*45&&!bossDefeated){
-            bossCheckpointReached=true;
-        }
-        if(bossWasLive&&!hasLiveBoss&&bossLastSeenAt>0&&now-bossLastSeenAt>=2000){
-            bossDefeated=true;
-            bossCheckpointReached=false;
-        }
-    }
-
     void selectNavigationGoal(){
         if(navMode==NavBossOnly){
             selectBossGoal();
@@ -2369,28 +2382,11 @@ struct Logic {
         }
 
         if(navMode==NavAuto){
-            // Auto:
-            // 0. Boss Checkpoint / Arena Lock: once boss checkpoint or arena is reached, fight the boss
-            //    immediately rather than turning around to continue exploring!
-            if(bossCheckpointReached&&!bossDefeated){
-                if(hasLiveBoss&&dist(player,liveBossPos)>14*14){
-                    setGoal(liveBossPos,GoalLiveBoss);
-                    return;
-                }
-                int bestIdx=-1,bestD=110*110;
-                for(int i=0;i<candCount;++i){
-                    if(cands[i].visited)continue;
-                    int d=dist(player,cands[i].p);
-                    if(d<bestD){bestD=d;bestIdx=i;}
-                }
-                if(bestIdx>=0){
-                    setGoal(cands[bestIdx].p,cands[bestIdx].kind);
-                    return;
-                }
-                if(hasLiveBoss){
-                    hasGoal=false;goalKind=GoalNone;
-                    return;
-                }
+            // A nearby live boss takes priority over exploration.
+            if(hasLiveBoss&&dist(player,liveBossPos)<=85*85){
+                if(dist(player,liveBossPos)>14*14)setGoal(liveBossPos,GoalLiveBoss);
+                else{hasGoal=false;goalKind=GoalNone;}
+                return;
             }
 
             // 1. Focus high-density monster packs (preferring unexplored/forward packs, avoiding backtracking).
@@ -2464,7 +2460,6 @@ struct Logic {
     const char* goalLabel()const{
         switch(goalKind){
             case GoalLiveBoss:   return "Boss entity";
-            case GoalCheckpoint: return "Boss checkpoint";
             case GoalAreaRoom:   return "Boss room";
             case GoalTile:       return "Boss tile";
             case GoalMonster:    return "Monster pack";
@@ -2540,7 +2535,7 @@ struct Logic {
 
     bool prepareExpeditionStep(){
         expAction=0;
-        if(!mechExpedition||expDetonated||navMode==NavCombatOnly)return false;
+        if(guards.suppressed||!mechExpedition||expDetonated||navMode==NavCombatOnly)return false;
         if(!hasExpDetonator){
             if(expPlanReady&&expPlanPlaced==0){
                 expPlanReady=false;expPlanCount=0;expPlanNodeCount=0;
@@ -2551,6 +2546,7 @@ struct Logic {
         if(!expPlanReady||expPlanCount<=0)return false;
 
         Cell target=(expPlanPlaced<expPlanCount)?expPlan[expPlanPlaced]:expDetonatorPos;
+        if(nearTravelObject(target))return false;
         if(avoidGroundEffects&&nHazard>0){
             for(int i=0;i<nHazard;++i){
                 float safeR=hazards[i].radius+3.f;
@@ -2562,7 +2558,7 @@ struct Logic {
             expTargetCell=target;
             expTargetDistSq=dist(player,target);
             float sx=0,sy=0;
-            if(!projectCell(target,sx,sy))return false;
+            if(!projectCell(target,sx,sy)||guards.blocks(sx,sy))return false;
             aimX=sx;aimY=sy;
             expAction=1; // place explosive charge
             return true;
@@ -2572,7 +2568,8 @@ struct Logic {
         expTargetCell=expDetonatorPos;
         expTargetDistSq=dist(player,expDetonatorPos);
         float sx=expDetonatorX,sy=expDetonatorY;
-        if(!expDetonatorHasScreen&&!projectCell(expDetonatorPos,sx,sy))return false;
+        if(!expDetonatorHasScreen&&(expTargetDistSq<=22*22||!projectCell(expDetonatorPos,sx,sy)))return false;
+        if(guards.blocks(sx,sy))return false;
         aimX=sx;aimY=sy;
         expAction=2; // click Detonator
         return true;
@@ -2658,7 +2655,8 @@ struct Logic {
         nHazard=0;
         nInteract=0;
         nProbes=0;
-        guards.count=0;
+        guards.beginScan(now,snap.screen_height);
+        nTravelObjects=0;
         nMobNodes=0;
         nExpNodes=0;
         hasExpDetonator=false;
@@ -2676,7 +2674,6 @@ struct Logic {
         h->entities.enumerate(visitEntity,this);
 
         selectBestMobPack();
-        updateBossLock(now);
 
         bool hasEnemy=chooseEnemy(now);
         evaluateKiteAndDodge(hasEnemy);
@@ -2747,13 +2744,13 @@ struct Logic {
             status=(navMode==NavBossOnly)?"Boss reached / no boss goal":"Area fully explored";
             return;
         }
-        int arriveR=(goalKind==GoalCheckpoint)?kCheckpointArriveDist:12;
+        constexpr int arriveR=12;
         if(dist(player,goal)<=arriveR*arriveR){
             if(goalKind==GoalFrontier){
                 grid.markVisited(goal,48);
                 hasGoal=false;goalKind=GoalNone;
             }
-            status=(goalKind==GoalCheckpoint)?"Near checkpoint":"Reached destination";
+            status="Reached destination";
             return;
         }
 
@@ -2777,9 +2774,15 @@ struct Logic {
 
         Cell nextCell{};
         if(!route->step(grid,player,look,nextCell)){
+            // A displacement can invalidate the old route. Replan once in
+            // this scan so a short replacement path does not release movement.
             route->reset();
-            status="Replanning route";
-            return;
+            route->begin(grid,player,goal);
+            if(route->state==1)route->advance(grid,running?4500:1500);
+            if(route->state!=2||!route->step(grid,player,look,nextCell)){
+                status="Replanning route";
+                return;
+            }
         }
 
         // If the next waypoint steps straight into a ground effect, steer around it!
@@ -2801,11 +2804,10 @@ struct Logic {
             status="Adjusting view projection";
             return;
         }
-        deflectMovement(aimX,aimY);
         intent=2;
         status=(goalKind==GoalFrontier)?"Exploring map":
                (goalKind==GoalMonster)?(hasDensePack?"Moving to dense pack":"Moving to monsters"):
-               (bossCheckpointReached?"Engaging map boss":"Navigating to boss");
+               (goalKind==GoalLiveBoss?"Engaging map boss":"Navigating to boss");
     }
 };
 
@@ -2821,12 +2823,11 @@ struct PublishedFrame {
     ClickGuards guards{};
     uint64_t seq=0;
     uint64_t cmdAckSeq=0;
-    U64 updatedAt=0;
+    U64 updatedAt=0,scannedAt=0;
     SnapshotAbi snap{};
     bool inMap=false;
     bool activeFlag=false;
     bool hasGoal=false;
-    bool checkpoint=false;
     bool hostAutoActive=false;
     bool deathScreenOpen=false;
     bool playerUsingAbility=false;
@@ -2896,7 +2897,6 @@ struct PublishedFrame {
     int lootRange=40;
     bool avoidGroundEffects=true;
 
-    bool bossCheckpointReached=false;
     int densePackCount=0;
     int targetsCount=0,targetsRoomCount=0;
     int roomsTotal=0,roomsMatched=0,tiles=0,matched=0;
@@ -2924,7 +2924,6 @@ struct PublishedFrame {
     const char* goalLabel()const{
         switch(goalKind){
             case GoalLiveBoss:   return "Boss entity";
-            case GoalCheckpoint: return "Boss checkpoint";
             case GoalAreaRoom:   return "Boss room";
             case GoalTile:       return "Boss tile";
             case GoalMonster:    return "Monster pack";
@@ -2945,12 +2944,12 @@ static inline void fillPublishedFrame(const Logic& b,PublishedFrame& out,uint64_
     out.seq=seq;
     out.cmdAckSeq=cmdAckSeq;
     out.updatedAt=now;
+    out.scannedAt=b.scanNow;
     out.snap=b.snap;
     out.guards=b.guards;
     out.inMap=b.inMap;
     out.activeFlag=b.active();
     out.hasGoal=b.hasGoal;
-    out.checkpoint=b.checkpoint;
     out.hostAutoActive=b.hostAutoActive;
     out.deathScreenOpen=b.deathScreenOpen;
     out.playerUsingAbility=b.playerUsingAbility;
@@ -3033,7 +3032,6 @@ static inline void fillPublishedFrame(const Logic& b,PublishedFrame& out,uint64_
     out.lootRange=b.lootRange;
     out.avoidGroundEffects=b.avoidGroundEffects;
 
-    out.bossCheckpointReached=b.bossCheckpointReached;
     out.densePackCount=b.densePackCount;
     out.targetsCount=b.targets.count;
     out.targetsRoomCount=b.targets.roomCount;

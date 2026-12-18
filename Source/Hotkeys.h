@@ -146,7 +146,6 @@ struct WalkerConfig {
     int secondarySlot=-1;     // -1=Auto/Unlinked, 0..15 => SkillBarSlot
     int radius=65;
     int delay=350;            // ms cast interval
-    int moveDelay=180;        // ms move tap interval (when Click-to-Move + tap mode)
     int castHoldMs=35;        // ms real key-hold duration so PoE2 registers every cast
     int look=24;
     int navMode=0;            // NavAuto
@@ -194,7 +193,6 @@ struct WalkerConfig {
 
     bool endgameOnly=false;
     bool backgroundWorker=true;     // offload entity scanning & A* pathfinding to background worker thread
-    bool holdToMove=true;           // smooth continuous move-key hold in Click-to-Move mode
     bool waitForCast=true;          // respect SDK ActorAction casting flag (tap-cast mode)
     bool preview=true;
     bool showRanges=true;           // toggleable world-space Combat / Kite / Interact cell radius rings
@@ -210,7 +208,6 @@ struct WalkerConfig {
         secondarySlot=high(-1,low(15,secondarySlot));
         radius=high(12,low(140,radius));
         delay=high(80,low(2500,delay));
-        moveDelay=high(80,low(600,moveDelay));
         castHoldMs=high(16,low(120,castHoldMs));
         look=high(8,low(48,look));
         navMode=high(0,low(3,navMode));
@@ -241,7 +238,6 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"SecondarySlot",secondarySlot);
         ok&=Hotkeys::writeInt(file,L"Radius",radius);
         ok&=Hotkeys::writeInt(file,L"Delay",delay);
-        ok&=Hotkeys::writeInt(file,L"MoveDelay",moveDelay);
         ok&=Hotkeys::writeInt(file,L"CastHoldMs",castHoldMs);
         ok&=Hotkeys::writeInt(file,L"Look",look);
         ok&=Hotkeys::writeInt(file,L"NavMode",navMode);
@@ -278,7 +274,6 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"MechIncursion",mechIncursion?1:0);
         ok&=Hotkeys::writeInt(file,L"EndgameOnly",endgameOnly?1:0);
         ok&=Hotkeys::writeInt(file,L"BackgroundWorker",backgroundWorker?1:0);
-        ok&=Hotkeys::writeInt(file,L"HoldToMove",holdToMove?1:0);
         ok&=Hotkeys::writeInt(file,L"WaitForCast",waitForCast?1:0);
         ok&=Hotkeys::writeInt(file,L"Preview",preview?1:0);
         ok&=Hotkeys::writeInt(file,L"ShowRanges",showRanges?1:0);
@@ -302,7 +297,6 @@ struct WalkerConfig {
         secondarySlot     =(int)GetPrivateProfileIntW(L"Walker",L"SecondarySlot",secondarySlot,file);
         radius            =(int)GetPrivateProfileIntW(L"Walker",L"Radius",radius,file);
         delay             =(int)GetPrivateProfileIntW(L"Walker",L"Delay",delay,file);
-        moveDelay         =(int)GetPrivateProfileIntW(L"Walker",L"MoveDelay",moveDelay,file);
         castHoldMs        =(int)GetPrivateProfileIntW(L"Walker",L"CastHoldMs",castHoldMs,file);
         look              =(int)GetPrivateProfileIntW(L"Walker",L"Look",look,file);
         navMode           =(int)GetPrivateProfileIntW(L"Walker",L"NavMode",navMode,file);
@@ -339,7 +333,6 @@ struct WalkerConfig {
         mechIncursion     =GetPrivateProfileIntW(L"Walker",L"MechIncursion",mechIncursion?1:0,file)!=0;
         endgameOnly       =GetPrivateProfileIntW(L"Walker",L"EndgameOnly",endgameOnly?1:0,file)!=0;
         backgroundWorker  =GetPrivateProfileIntW(L"Walker",L"BackgroundWorker",backgroundWorker?1:0,file)!=0;
-        holdToMove        =GetPrivateProfileIntW(L"Walker",L"HoldToMove",holdToMove?1:0,file)!=0;
         waitForCast       =GetPrivateProfileIntW(L"Walker",L"WaitForCast",waitForCast?1:0,file)!=0;
         preview           =GetPrivateProfileIntW(L"Walker",L"Preview",preview?1:0,file)!=0;
         showRanges        =GetPrivateProfileIntW(L"Walker",L"ShowRanges",showRanges?1:0,file)!=0;

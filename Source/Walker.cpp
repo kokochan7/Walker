@@ -3,7 +3,7 @@
 #include "Hotkeys.h"
 #include "Marker.h"
 
-static constexpr char version[]="3.0.1";
+static constexpr char version[]="3.0.2";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -42,7 +42,7 @@ static inline bool focused(const SnapshotAbi& s){
 
 // Non-blocking, DPI-safe Win32 SendInput driver supporting:
 //   - WASD 8-way keyboard movement + simultaneous WASD kiting & held-key casting (Entangle)
-//   - Click-to-Move cursor + Move-only key hold/tap + stutter-step kiting
+//   - Click-to-Move cursor + continuous Move-only key hold
 //   - Directional Dodge Roll (Space / custom key) with hardware scan codes
 //   - World interactable Left Click or custom Interact keybind
 struct InputDriver {
@@ -175,7 +175,7 @@ struct InputDriver {
                       ((heldWasdMask&kWasdS)&&(desired&kWasdW))||
                       ((heldWasdMask&kWasdA)&&(desired&kWasdD))||
                       ((heldWasdMask&kWasdD)&&(desired&kWasdA));
-        U64 minChangeMs=(urgent||opposing)?0:120;
+        U64 minChangeMs=urgent?0:(opposing?85:120);
         if(desired!=heldWasdMask&&(heldWasdMask==0||desired==0||now-lastWasdChangeAt>=minChangeMs)){
             if(setWasdMask(desired))lastWasdChangeAt=now;
             else return false;
@@ -297,7 +297,7 @@ struct InputDriver {
     // Interact with a world object (Chest, Shrine, Effigy, Supplies, Pot, etc.):
     // moves cursor onto the object and sends Left Click (interactKey==0) or custom Interact key.
     bool interactAt(const ClickGuards& guards,const SnapshotAbi& s,float aimX,float aimY,int interactKey,int holdMs,U64 now){
-        if(guards.blocks(aimX,aimY)){releaseAll();return false;}
+        if(guards.blocksInteraction(aimX,aimY)){releaseAll();return false;}
         releaseCast();
         releaseMove();
         if(pulsedKey){sendKeyEvent(pulsedKey,true);pulsedKey=0;pulseReleaseAt=0;}
@@ -384,49 +384,40 @@ struct InputDriver {
         return true;
     }
 
-    // Click-to-Move: continuously hold the Move key while steering cursor, or pulse-tap.
-    bool walkTo(const ClickGuards& guards,const SnapshotAbi& s,float aimX,float aimY,int moveKey,bool holdMode,int holdMs,U64 now){
-        if(guards.blocks(aimX,aimY)){releaseAll();return false;}
+    // Move-only stays held across steering updates. Only cursor-based movement
+    // needs to steer around labels. WASD follows the original path.
+    bool walkTo(const ClickGuards& guards,const SnapshotAbi& s,float ox,float oy,float aimX,float aimY,int moveKey,U64 now){
         releaseCast();
         if(pulsedKey||pulsedMouseBtn)return true;
         releaseWasd();
         long dx=0,dy=0;
-        if(!toVirtualScreen(s,aimX,aimY,dx,dy))return false;
-
-        if(holdMode){
-            if(heldMoveKey!=moveKey){
-                releaseMove();
-                RGInput batch[2]={};
-                batch[0].type=0;
-                batch[0].m.x=dx;batch[0].m.y=dy;batch[0].m.flags=0xC001;
-                batch[1].type=1;
-                batch[1].k.key=(unsigned short)moveKey;
-                batch[1].k.scan=scanOf(moveKey);
-                batch[1].k.flags=0;
-                if(SendInput(2,batch,sizeof(RGInput))<2)return false;
-                heldMoveKey=moveKey;
-                lastMouseAt=now;
-                ++sentCount;
-                return true;
-            }
-            if(now-lastMouseAt>=30){
-                RGInput mv{};
-                mv.type=0;mv.m.x=dx;mv.m.y=dy;mv.m.flags=0xC001;
-                if(SendInput(1,&mv,sizeof(RGInput))<1)return false;
-                lastMouseAt=now;
-                ++sentCount;
-            }
+        if(!guards.steer(ox,oy,aimX,aimY,s.screen_width,s.screen_height)||
+           !toVirtualScreen(s,aimX,aimY,dx,dy)){
+            releaseMove();
+            return false;
+        }
+        if(heldMoveKey!=moveKey){
+            releaseMove();
+            RGInput batch[2]={};
+            batch[0].type=0;
+            batch[0].m.x=dx;batch[0].m.y=dy;batch[0].m.flags=0xC001;
+            batch[1].type=1;
+            batch[1].k.key=(unsigned short)moveKey;
+            batch[1].k.scan=scanOf(moveKey);
+            batch[1].k.flags=0;
+            if(SendInput(2,batch,sizeof(RGInput))<2)return false;
+            heldMoveKey=moveKey;
+            lastMouseAt=now;
+            ++sentCount;
             return true;
         }
-
-        RGInput batch[2]={};
-        batch[0].type=0;batch[0].m.x=dx;batch[0].m.y=dy;batch[0].m.flags=0xC001;
-        batch[1].type=1;batch[1].k.key=(unsigned short)moveKey;batch[1].k.scan=scanOf(moveKey);
-        if(SendInput(2,batch,sizeof(RGInput))<2)return false;
-        pulsedKey=moveKey;
-        pulseReleaseAt=now+(U64)high(24,holdMs);
-        lastMouseAt=now;
-        ++sentCount;
+        if(now-lastMouseAt>=30){
+            RGInput mv{};
+            mv.type=0;mv.m.x=dx;mv.m.y=dy;mv.m.flags=0xC001;
+            if(SendInput(1,&mv,sizeof(RGInput))<1){releaseMove();return false;}
+            lastMouseAt=now;
+            ++sentCount;
+        }
         return true;
     }
 };
@@ -509,11 +500,11 @@ struct Walker final : PluginV6 {
     // Toggle-to-run & Hold-to-run state
     bool armed=true,toggledOn=false,prevRunDown=false,released=true;
     bool second=false,live=false,runningNow=false;
-    U64 nextCastAt=0,nextSecondaryAt=0,nextMoveAt=0,nextDodgeAt=0,lastDodgeAt=0;
+    U64 nextCastAt=0,nextSecondaryAt=0,retreatStartedAt=0,nextDodgeAt=0,lastDodgeAt=0;
     U64 nextInteractAt=0,interactApproachAt=0,interactStartAt=0;
     int expPlaceStage=0;
     U64 expNextActAt=0,expApproachAt=0;
-    U64 lastLogicTick=0,progressAt=0,stamp=0,stampAt=0,settingsUntil=0;
+    U64 runStartedAt=0,lastLogicTick=0,progressAt=0,stamp=0,stampAt=0,settingsUntil=0;
     Cell anchor{},interactAnchor{},expAnchor{};
     unsigned interactApproachId=0;
     int lastNavGoalKind=GoalNone;
@@ -568,7 +559,7 @@ struct Walker final : PluginV6 {
         b.navMode=c.navMode;
         b.endgameOnly=c.endgameOnly;
         b.kiteEnabled=c.kiteEnabled;
-        b.kiteAlwaysStrafe=c.kiteAlwaysStrafe;
+        b.kiteAlwaysStrafe=c.inputMode==MoveWasd&&c.kiteAlwaysStrafe;
         b.kiteRange=c.kiteRange;
         b.entangleLead=c.entangleLead;
         b.avoidGroundEffects=c.avoidGroundEffects;
@@ -856,7 +847,7 @@ struct Walker final : PluginV6 {
         interactApproachId=0;interactApproachAt=0;interactStartAt=0;
         expPlaceStage=0;expNextActAt=0;expApproachAt=0;
         clearSecondaryHistory();
-        nextCastAt=nextSecondaryAt=nextMoveAt=nextInteractAt=0;
+        nextCastAt=nextSecondaryAt=retreatStartedAt=nextInteractAt=0;
         holdReason=why;
     }
 
@@ -905,7 +896,7 @@ struct Walker final : PluginV6 {
         capture=0;note=nullptr;holdReason=nullptr;
         armed=true;toggledOn=false;prevRunDown=false;released=true;runningNow=false;
         live=true;lastLogicTick=stamp=stampAt=nextDodgeAt=lastDodgeAt=0;
-        nextCastAt=nextSecondaryAt=nextMoveAt=0;
+        nextCastAt=nextSecondaryAt=retreatStartedAt=0;
         nextInteractAt=interactApproachAt=interactStartAt=0;interactApproachId=0;
         expPlaceStage=0;expNextActAt=0;expApproachAt=0;
         clearSecondaryHistory();
@@ -923,7 +914,7 @@ struct Walker final : PluginV6 {
         postReload();
         syncEntityScanFlags();
         if(cfg.backgroundWorker)startWorker();
-        b.logInfo("Walker 3.0.1 enabled");
+        b.logInfo("Walker 3.0.2 enabled");
     }
 
     void OnDisable()override{
@@ -1132,10 +1123,10 @@ struct Walker final : PluginV6 {
         beginCard("##walkerEvasion");
         ImGui::TextColored({.38f,.91f,.75f,1},"Tier 0: Safety, Kiting, Entangle, Ground Effects & Dodge Roll");
         ImGui::Separator();
-        changed|=ImGui::Checkbox("Kite enemies while casting (create distance when close)###kite",&cfg.kiteEnabled);
+        changed|=ImGui::Checkbox("Retreat from close enemies###kite",&cfg.kiteEnabled);
         if(cfg.kiteEnabled){
             changed|=ImGui::SliderInt("Kiting spacing###kiteRange",&cfg.kiteRange,12,70,"%d cells");
-            changed|=ImGui::Checkbox("Keep strafing/orbiting in combat (even at safe range)###alwaysStrafe",&cfg.kiteAlwaysStrafe);
+            if(cfg.inputMode==MoveWasd)changed|=ImGui::Checkbox("Keep strafing/orbiting in combat (even at safe range)###alwaysStrafe",&cfg.kiteAlwaysStrafe);
         }
         if(cfg.inputMode==MoveWasd){
             changed|=ImGui::Checkbox("Continuous cast while moving (Hold skill + WASD - best for Entangle)###contCast",&cfg.continuousCast);
@@ -1238,14 +1229,8 @@ struct Walker final : PluginV6 {
             input.releaseAll();
             changed=true;
         }
-        const char* modes="Auto (Explore & Packs -> Boss, locks Boss at checkpoint)\0Boss Rush Only\0Clear Monsters & Explore\0Combat Assist Only\0";
+        const char* modes="Auto (Explore & Packs -> Boss)\0Boss Rush Only\0Clear Monsters & Explore\0Combat Assist Only\0";
         changed|=ImGui::Combo("Navigation mode###navMode",&cfg.navMode,modes);
-        if(cfg.inputMode==MoveClickToMove){
-            changed|=ImGui::Checkbox("Smooth continuous move-key hold###holdMove",&cfg.holdToMove);
-            if(!cfg.holdToMove){
-                changed|=ImGui::SliderInt("Walk tap interval###moveDelay",&cfg.moveDelay,80,600,"%d ms");
-            }
-        }
         changed|=ImGui::SliderInt("Path look ahead###look",&cfg.look,8,48,"%d cells");
         changed|=ImGui::Checkbox("Restrict to endgame maps only (Map*)###endgameOnly",&cfg.endgameOnly);
         if(ImGui::Checkbox("Background scan worker thread (offload scanning & A* from render FPS)###bgWorker",&cfg.backgroundWorker)){
@@ -1286,10 +1271,11 @@ struct Walker final : PluginV6 {
                 uiFrame.metaCacheHits,uiFrame.metaCacheMisses,
                 uiFrame.localProjMode==1?"Matrix(vM)":(uiFrame.localProjMode==2?"Matrix(Mv)":"ABI"),
                 uiFrame.localProjCalls,uiFrame.abiProjCalls);
-            ImGui::Text("Priority: focus=%s  loot=%d (picked=%u, yield=%s)  nearbyInt=%d  exp=%d/%d  bossLock=%s  densePack=%d",
+            ImGui::Text("Priority: focus=%s  loot=%d (picked=%u, yield=%s)  nearbyInt=%d  exp=%d/%d  densePack=%d",
                 uiFrame.intent==1?tierTxt:"-",
                 uiFrame.nearbyLootCount,uiFrame.lootPickedCount,uiFrame.lootWaitActive?"YES":"no",
-                uiFrame.nInteract,uiFrame.expPlanPlaced,uiFrame.expPlanCount,uiFrame.bossCheckpointReached?"YES":"no",uiFrame.densePackCount);
+                uiFrame.nInteract,uiFrame.expPlanPlaced,uiFrame.expPlanCount,uiFrame.densePackCount);
+            if(uiFrame.guards.suppressed)ImGui::TextDisabled("Auto-interact paused near a portal or checkpoint");
             ImGui::Text("Evasion: hazards=%d (inHazard=%s)  kite=%s  threat=%s  burst=%d%%",
                 uiFrame.nHazard,uiFrame.inHazard?"YES":"no",
                 uiFrame.needKite?"RETREAT":(uiFrame.combatStrafe?"STRAFE":"no"),
@@ -1539,13 +1525,17 @@ struct Walker final : PluginV6 {
         holdReason=nullptr;
 
         if(!wantRun){
-            input.releaseCast();
-            input.releaseMove();
+            input.releaseAll();
             runningNow=false;
             return;
         }
 
+        if(!runningNow){
+            runStartedAt=now;
+            retreatStartedAt=0;
+        }
         runningNow=true;
+        if(view.intent!=1||!view.needKite)retreatStartedAt=0;
         float ox=view.hasPlayerScreen?view.playerScreenX:liveSnap.screen_width*0.5f;
         float oy=view.hasPlayerScreen?view.playerScreenY:liveSnap.screen_height*0.47f;
 
@@ -1613,8 +1603,15 @@ struct Walker final : PluginV6 {
                 return;
             }
 
-            // Click-to-Move mode: cast when ready, stutter-step kite to safe point between casts!
+            // One continuous retreat per close approach, never a move tap
+            // between casts. Cap it so pursuing enemies cannot starve casting.
             input.releaseCast();
+            if(view.needKite&&view.hasKiteAim&&!retreatStartedAt)retreatStartedAt=now;
+            if(view.hasKiteAim&&(view.inHazard||(view.needKite&&now-retreatStartedAt<750))){
+                input.walkTo(view.guards,liveSnap,ox,oy,view.kiteAimX,view.kiteAimY,'A'+cfg.move,now);
+                return;
+            }
+            input.releaseMove();
             if(now>=nextCastAt&&!(cfg.waitForCast&&view.playerUsingAbility&&now<nextCastAt+250)){
                 bool isSec=false;
                 int castKey=chooseCastKey(now,isSec);
@@ -1628,14 +1625,6 @@ struct Walker final : PluginV6 {
                     return;
                 }
             }
-            if(shouldEvadeOrKite&&!input.pulsedKey&&now>=nextMoveAt){
-                int moveKey='A'+cfg.move;
-                if(input.walkTo(view.guards,liveSnap,view.kiteAimX,view.kiteAimY,moveKey,false,high(35,cfg.castHoldMs),now)){
-                    nextMoveAt=now+(U64)low(cfg.moveDelay,140);
-                }
-            }else if(!shouldEvadeOrKite){
-                input.releaseMove();
-            }
             return;
         }
 
@@ -1648,6 +1637,17 @@ struct Walker final : PluginV6 {
             progressAt=0;
             interactApproachId=0;interactApproachAt=0;interactStartAt=0;
             expPlaceStage=0;expApproachAt=0;
+            return;
+        }
+
+        // Never dispatch object inputs from an old scan after a toggle,
+        // camera movement, or a stalled worker. Wait for a fresh decision.
+        if((view.intent==3||view.intent==5)&&
+           (view.guards.suppressed||view.scannedAt<runStartedAt||now>view.scannedAt+100||
+            liveSnap.screen_width!=view.snap.screen_width||liveSnap.screen_height!=view.snap.screen_height||
+            fabsf(liveSnap.player.grid_x-view.player.x)>4.f||fabsf(liveSnap.player.grid_y-view.player.y)>4.f)){
+            input.releaseMove();
+            expPlaceStage=0;
             return;
         }
 
@@ -1713,11 +1713,7 @@ struct Walker final : PluginV6 {
                 input.walkWasd(ox,oy,moveX,moveY,now);
                 return;
             }
-            int moveKey='A'+cfg.move;
-            if(!cfg.holdToMove&&now<nextMoveAt)return;
-            if(input.walkTo(view.guards,liveSnap,moveX,moveY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
-                if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
-            }
+            input.walkTo(view.guards,liveSnap,ox,oy,moveX,moveY,'A'+cfg.move,now);
             return;
         }
         interactApproachId=0;
@@ -1746,11 +1742,7 @@ struct Walker final : PluginV6 {
                         input.walkWasd(ox,oy,view.aimX,view.aimY,now);
                         return;
                     }
-                    int moveKey='A'+cfg.move;
-                    if(!cfg.holdToMove&&now<nextMoveAt)return;
-                    if(input.walkTo(view.guards,liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
-                        if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
-                    }
+                    input.walkTo(view.guards,liveSnap,ox,oy,view.aimX,view.aimY,'A'+cfg.move,now);
                     return;
                 }
                 expApproachAt=0;
@@ -1785,11 +1777,7 @@ struct Walker final : PluginV6 {
                         input.walkWasd(ox,oy,view.aimX,view.aimY,now);
                         return;
                     }
-                    int moveKey='A'+cfg.move;
-                    if(!cfg.holdToMove&&now<nextMoveAt)return;
-                    if(input.walkTo(view.guards,liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
-                        if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
-                    }
+                    input.walkTo(view.guards,liveSnap,ox,oy,view.aimX,view.aimY,'A'+cfg.move,now);
                     return;
                 }
                 expApproachAt=0;
@@ -1824,11 +1812,7 @@ struct Walker final : PluginV6 {
                 input.walkWasd(ox,oy,view.aimX,view.aimY,now,false,view.inHazard);
                 return;
             }
-            int moveKey='A'+cfg.move;
-            if(!cfg.holdToMove&&now<nextMoveAt)return;
-            if(input.walkTo(view.guards,liveSnap,view.aimX,view.aimY,moveKey,cfg.holdToMove,cfg.castHoldMs,now)){
-                if(!cfg.holdToMove)nextMoveAt=now+(U64)cfg.moveDelay;
-            }
+            input.walkTo(view.guards,liveSnap,ox,oy,view.aimX,view.aimY,'A'+cfg.move,now);
             return;
         }
 
