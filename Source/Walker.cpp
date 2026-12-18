@@ -5,7 +5,7 @@
 #include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="3.0.4";
+static constexpr char version[]="3.0.5";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -921,7 +921,7 @@ struct Walker final : PluginV6 {
         postReload();
         syncEntityScanFlags();
         if(cfg.backgroundWorker)startWorker();
-        b.logInfo("Walker 3.0.4 enabled");
+        b.logInfo("Walker 3.0.5 enabled");
     }
 
     void OnDisable()override{

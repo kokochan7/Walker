@@ -1,0 +1,52 @@
+name: Publish Walker
+on:
+  push:
+    branches: [main]
+    paths: ['Walker.zip']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: walker-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch release files from the triggering commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in Walker.zip Plugins/Walker/Walker.dll Source/Walker.cpp README.txt Checks.txt; do
+            mkdir -p "$(dirname "$file")"
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" > "$file"
+          done
+      - name: Verify the packaged DLL and prepare release notes
+        run: |
+          set -euo pipefail
+          version=$(awk 'NR==1 {print $2}' README.txt)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fq "version[]=\"$version\"" Source/Walker.cpp
+          grep -Fxq "PASS DLL metadata $version" Checks.txt
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip | cmp - Plugins/Walker/Walker.dll
+          strings Plugins/Walker/Walker.dll | grep -Fx "$version"
+          awk -v v="$version" '$0=="What\047s new in " v {found=1;next} found && /^$/ {exit} found {print}' README.txt > notes.txt
+          test -s notes.txt
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Publish a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          latest=$(gh release view --json tagName --jq .tagName)
+          if [[ "$latest" == "v$VERSION" ]]; then
+            gh release download "$latest" -p Walker.zip -O - | cmp - Walker.zip
+            exit 0
+          fi
+          printf '%s\n' "$latest" "v$VERSION" | sort -V -C
+          gh release create "v$VERSION" Walker.zip --target "$GITHUB_SHA" --title "Walker $VERSION" --notes-file notes.txt

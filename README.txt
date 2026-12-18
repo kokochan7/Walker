@@ -1,4 +1,16 @@
-Walker 3.0.4     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 3.0.5     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 3.0.5
+- Auto keeps map content first until Walker enters a known boss arena or
+  engages a boss. Moving beyond 38 cells during the fight no longer sends
+  Walker back to exploration, chests or other encounters.
+- Walker uses boss room bounds and nearby boss markers. On first entry it
+  allows up to 6 seconds for a delayed spawn and can approach the room center.
+  It does not use checkpoints.
+- Walker approaches a visible boss outside cast range. If the boss becomes
+  untargetable, Walker can fight adds and evade hazards while waiting up to
+  12 seconds for the boss to return. Confirmed death ends the wait immediately.
+  Pick My Loot keeps its cursor priority.
 
 What's new in 3.0.4
 - Combat & Skills now includes Boss rotation (Unique / Boss), enabled by default.
@@ -321,7 +333,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.4 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.5 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

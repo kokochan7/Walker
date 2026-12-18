@@ -100,13 +100,16 @@ static void checkLootCursor(){
     UnmapViewOfFile(data);CloseHandle(map);
 }
 
-enum Scenario { Boss=1, Close=2, Pack=4, Chest=8, Shrine=16, Loot=32, Enemy=64, Hidden=128, Ritual=256 };
+enum Scenario { Boss=1, Close=2, Pack=4, Chest=8, Shrine=16, Loot=32, Enemy=64, Hidden=128, Ritual=256, DeadBoss=512, Phased=1024, NewPhase=2048 };
 static int scenario=0;
 static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
     auto emit=[&](int type,unsigned id,int x,int rarity,const char* path=nullptr){
         ComponentAddressesAbi c{};c.positioned=c.targetable=c.life=1;
         EntityInfoAbi e{};e.is_valid=1;e.entity_type=type;e.id=id;e.rarity=rarity;
         e.hp_current=e.hp_max=100;e.grid_x=x;e.world_x=x*10;e.grid_y=34;e.world_y=340;
+        if(id==50&&(scenario&NewPhase))e.id=51;
+        if(id==50&&(scenario&DeadBoss))e.hp_current=0;
+        if(id==50&&(scenario&Phased))e.entity_state=PSDK_ENTITY_STATE_PINNACLE_BOSS_HIDDEN;
         e.path_addr=(uintptr_t)path;
         if(type==PSDK_ENTITY_TYPE_ITEM&&(scenario&Hidden))c.targetable=2;
         visit(&e,&c,ud);
@@ -140,6 +143,16 @@ static void checkAuto(){
     fillPublishedFrame(b,bossFrame,2,0,1700);
     check(bossFrame.aimTier==0&&bossFrame.targetX==b.hits[0].x&&bossFrame.targetY==b.hits[0].y,
           "publish boss location without projectile lead");
+    scenario=Boss|Pack|Chest|Enemy;b.update(1720,true);
+    check(b.intent==1&&b.aimId==50&&!b.hasGoal,"keep attacking after boss crosses 38 cells with adds and map content");
+    scenario=Boss|Phased|Chest;b.update(1740,true);
+    check(!b.intent&&!b.hasGoal,"hold pit while boss is hidden");
+    scenario=Enemy|Chest;b.update(1750,true);
+    check(b.intent==1&&b.aimId==74,"fight adds during boss transition");
+    scenario=Boss|Ritual|NewPhase;b.update(1760,true);
+    check(b.intent==1&&b.aimId==51,"resume boss before Ritual after transition");
+    scenario=Boss|DeadBoss|Chest|NewPhase;b.update(1770,true);
+    check(b.intent==3&&b.interactId==71&&!b.engagedBossId,"resume map content on boss death");
     scenario=Boss;b.navMode=NavBossOnly;b.update(1800,true);
     check(b.intent==1&&b.aimId==50,"Boss Rush retains combat priority");
     b.navMode=NavAuto;memset(b.grid.visited,1,b.grid.vw*b.grid.vh);
@@ -148,6 +161,7 @@ static void checkAuto(){
     b.radius=45;b.update(2000,true);
     check(b.intent==2&&b.goalKind==GoalLiveBoss,"route to boss after exploration");
     b.radius=60;
+    scenario=Boss|DeadBoss;b.update(2050,true);
     scenario=Loot|Shrine;b.update(2100,false);b.update(3200,false);
     check(!b.lootWaitActive,"standby does not spend pickup window");
     scenario|=Enemy;b.update(3300,true);b.update(4400,true);
@@ -174,6 +188,27 @@ static void checkAuto(){
     b.grid.visited[6*b.grid.vw+1]=1;
     b.update(6400,true);
     check(b.goalKind==GoalAreaRoom&&b.intent==2,"return to known boss room after other frontiers");
+    memset(b.grid.visited,0,b.grid.vw*b.grid.vh);
+    b.candCount=0;
+    AreaRoomAbi pit{"Metadata/Terrain/Maps/Rooms/Endgame_Boss_01.arm",0,1,5,3,58.f,46.f,0,2};
+    Logic::visitRoom(&pit,&b);
+    scenario=Chest|Pack;b.update(6450,true);
+    check(b.intent==2&&b.goalKind==GoalAreaRoom&&b.goal.x==58,"approach arena center at entry before boss spawns");
+    scenario=Boss|Chest|Pack;b.update(6500,true);
+    check(b.intent==1&&b.aimId==50&&b.insideBossArea,"fight from far edge of boss room with unexplored map");
+    b.radius=45;b.update(6600,true);
+    check(b.intent==2&&b.goalKind==GoalLiveBoss&&b.goal.x==63,"move toward out-of-range pit boss instead of exploring");
+    b.radius=60;scenario=Chest;b.update(6700,true);
+    check(!b.intent&&!b.hasGoal,"drop stale route on temporary boss loss");
+    b.update(19000,true);
+    check(b.intent==3&&!b.engagedBossId,"recover if boss disappears without death event");
+    b.candCount=0;b.addCandidate({15,34},GoalTile);
+    b.update(19100,true);
+    check(!b.intent&&!b.hasGoal,"allow delayed spawn on boss tile");
+    scenario=Boss|Chest;b.update(19200,true);
+    check(b.intent==1&&b.aimId==50,"attack spawned boss on visited tile");
+    b.snap.area_change_counter++;b.update(19300,true);
+    check(b.intent==3&&!b.engagedBossId&&!b.insideBossArea,"discard boss focus on area change");
     h.entities.enumerate=enemies;
 }
 
@@ -332,7 +367,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"3.0.4"),"DLL metadata 3.0.4");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"3.0.5"),"DLL metadata 3.0.5");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

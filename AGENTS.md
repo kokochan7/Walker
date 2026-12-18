@@ -1,0 +1,3 @@
+# Walker releases
+
+For completed Walker plugin changes, the owner requests automatic publication unless they ask to hold a change. Bump the patch version unless another version is requested. Build and test the Windows DLL, update Checks.txt and the top release section in README.txt, then package Plugins/Walker/Walker.dll as the sole file in Walker.zip. Commit the relevant changes and push to main without force. The publish-walker workflow creates the versioned GitHub release when Walker.zip changes. Verify the release tag and asset digest before reporting success. Stop on failed checks or conflicting remote changes.

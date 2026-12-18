@@ -84,6 +84,12 @@ struct GoalCand {
     Cell p;
     int kind; // GoalAreaRoom / GoalTile
     bool visited;
+    Cell roomMin{},roomMax{};
+    bool spawnChecked=false;
+    bool contains(Cell player)const{
+        return roomMax.x>roomMin.x&&roomMax.y>roomMin.y&&
+               player.x>=roomMin.x&&player.x<=roomMax.x&&player.y>=roomMin.y&&player.y<=roomMax.y;
+    }
 };
 
 struct SkillBarSlot {
@@ -450,6 +456,10 @@ struct Logic {
     bool hasTrackPos=false;
     float headX=0.f,headY=0.f;
     Cell liveBossPos{},nearestMonsterPos{},densePackPos{};
+    unsigned liveBossId=0,engagedBossId=0;
+    U64 bossHoldUntil=0;
+    bool insideBossArea=false;
+    Cell lastBossPos{},spawnPoint{};
     bool hasLiveBoss=false,hasNearestMonster=false,hasDensePack=false;
     int nearestMonsterDist=0x3fffffff;
     int densePackWeight=0,densePackCount=0;
@@ -613,6 +623,7 @@ struct Logic {
         area[0]=0;areaName[0]=0;
         hasGoal=ambiguous=inMap=false;
         hasLiveBoss=hasNearestMonster=hasDensePack=false;
+        liveBossId=engagedBossId=0;bossHoldUntil=0;insideBossArea=false;
         nearestMonsterDist=0x3fffffff;
         densePackWeight=densePackCount=nMobNodes=0;
         hasTrackPos=false;headX=headY=0.f;
@@ -666,17 +677,18 @@ struct Logic {
         return j>0;
     }
 
-    void addCandidate(Cell p,int kind){
+    void addCandidate(Cell p,int kind,Cell roomMin={},Cell roomMax={}){
         if(!grid.inside(p))return;
         if(!grid.snap(p,35))return;
         for(int i=0;i<candCount;++i){
             if(dist(cands[i].p,p)<=36*36){
                 if(kind<cands[i].kind){cands[i].p=p;cands[i].kind=kind;}
+                if(kind==GoalAreaRoom){cands[i].roomMin=roomMin;cands[i].roomMax=roomMax;}
                 return;
             }
         }
         if(candCount<kMaxCands){
-            cands[candCount++]={p,kind,false};
+            cands[candCount++]={p,kind,false,roomMin,roomMax};
         }
     }
 
@@ -693,7 +705,9 @@ struct Logic {
         Cell p{gx,gy};
         if(!b.grid.inside(p))return 1;
         ++b.roomsMatched;
-        b.addCandidate(p,GoalAreaRoom);
+        // SDK room bounds are tile coordinates, with 23 grid cells per tile.
+        b.addCandidate(p,GoalAreaRoom,{int(room->min_tile_x)*23,int(room->min_tile_y)*23},
+                                    {int(room->max_tile_x)*23,int(room->max_tile_y)*23});
         return 1;
     }
 
@@ -1426,6 +1440,11 @@ struct Logic {
             return 1;
         }
 
+        if(b.engagedBossId&&e->id==b.engagedBossId&&e->hp_max>1&&e->hp_current==0&&
+           e->entity_state!=PSDK_ENTITY_STATE_PINNACLE_BOSS_HIDDEN){
+            b.engagedBossId=0;b.bossHoldUntil=0;
+        }
+
         // Monster filtering: ONLY attack real hostile enemies with a valid live health bar,
         // highlightable/targetable state, and no untargetable / cannot_be_damaged / hidden buffs.
         if(!c||!c->positioned||!c->targetable||c->npc||e->is_sleeping||!e->id||e->hp_current<=0||
@@ -1503,7 +1522,7 @@ struct Logic {
 
         // Track live Boss / Pinnacle Boss / POI Monster for direct navigation.
         if(isBoss&&(!b.hasLiveBoss||d<dist(b.player,b.liveBossPos))){
-            b.liveBossPos=p;
+            b.liveBossPos=p;b.liveBossId=e->id;
             b.hasLiveBoss=true;
         }
 
@@ -1535,7 +1554,8 @@ struct Logic {
         else if(e->rarity==1)tier=2;
 
         int dAdj=(e->id==b.stickyId)?(d*85/100):d;
-        bool distantBoss=b.navMode==NavAuto&&isBoss&&d>kImmediateCombatRange*kImmediateCombatRange;
+        bool distantBoss=b.navMode==NavAuto&&isBoss&&d>kImmediateCombatRange*kImmediateCombatRange&&
+                         !b.inBossEncounter(e->id,p,d);
         int score=(distantBoss?4:tier)*100000+dAdj;
 
         if(b.nHit==kMaxHits&&score>=b.hits[kMaxHits-1].score)return 1;
@@ -1717,7 +1737,7 @@ struct Logic {
         for(int i=0;i<nHit;i++){
             const Hit& t=hits[i];
 
-            if(t.d<=immSq||(t.tier==0&&navMode!=NavAuto))hasImmediateEnemy=true;
+            if(t.d<=immSq||(t.tier==0&&(navMode!=NavAuto||inBossEncounter(t.id,t.p,t.d))))hasImmediateEnemy=true;
             if(!picked){
                 targetX=t.x;targetY=t.y;
                 aimX=t.x;aimY=t.y;aimCell=t.p;aimId=t.id;stickyId=t.id;
@@ -2323,6 +2343,46 @@ struct Logic {
         }
     }
 
+    // Auto defers a distant boss only before entering its arena or starting the fight.
+    bool inBossEncounter(unsigned id,Cell p,int d)const{
+        if(insideBossArea&&d<=120*120)return true;
+        // A phase change can replace the entity near its last known position.
+        return engagedBossId&&d<=150*150&&(id==engagedBossId||dist(p,lastBossPos)<=38*38);
+    }
+
+    void scanBossArea(U64 now,bool running){
+        insideBossArea=false;
+        if(navMode!=NavAuto||now>=bossHoldUntil){
+            engagedBossId=0;bossHoldUntil=0;
+        }
+        if(navMode!=NavAuto)return;
+        for(int i=0;i<candCount;++i){
+            auto& c=cands[i];
+            int d=dist(player,c.p);
+            bool inRoom=c.contains(player);
+            if(inRoom||d<=kImmediateCombatRange*kImmediateCombatRange)insideBossArea=true;
+            // Allow a delayed spawn once per destination, even before a monster is visible.
+            if(running&&!c.spawnChecked&&(inRoom||d<=18*18)){
+                c.spawnChecked=true;
+                if(!bossHoldUntil){
+                    spawnPoint=c.p;
+                    bossHoldUntil=now+6000;
+                    hasGoal=false;goalKind=GoalNone;
+                    route->reset();
+                }
+            }
+        }
+    }
+
+    void engageBoss(unsigned id,Cell p,U64 now){
+        engagedBossId=id;lastBossPos=p;
+        bossHoldUntil=now+12000;
+        if(hasGoal&&goalKind!=GoalLiveBoss){
+            hasGoal=false;goalKind=GoalNone;
+            route->reset();
+        }
+    }
+
     void updateVisitedCandidates(){
         for(int i=0;i<candCount;++i){
             if(!cands[i].visited&&dist(player,cands[i].p)<=18*18){
@@ -2689,7 +2749,8 @@ struct Logic {
         interactNeedsRoute=false;
         interactHasDirectScreen=false;
         interactHighValue=false;
-        hasLiveBoss=false;
+        hasLiveBoss=false;liveBossId=0;
+        scanBossArea(now,running);
         hasNearestMonster=false;
         nearestMonsterDist=0x3fffffff;
         h->entities.enumerate(visitEntity,this);
@@ -2697,6 +2758,13 @@ struct Logic {
         selectBestMobPack();
 
         bool hasEnemy=chooseEnemy(now);
+        if(navMode==NavAuto&&running&&hasLiveBoss){
+            int d=dist(player,liveBossPos);
+            // Approach an out-of-range boss in the pit. Outside it, require a
+            // clear shot before committing so a wall cannot pull Auto off route.
+            if(inBossEncounter(liveBossId,liveBossPos,d))engageBoss(liveBossId,liveBossPos,now);
+        }
+        bool holdingPit=bossHoldUntil>now;
         bool deferBoss=navMode==NavAuto&&hasEnemy&&aimTier==0&&!hasImmediateEnemy;
         evaluateKiteAndDodge(hasEnemy&&!deferBoss);
         updateLootPriority(now,running&&!hostAutoActive&&!hasImmediateEnemy&&!inHazard);
@@ -2710,6 +2778,7 @@ struct Logic {
         }
 
         auto enterCombat=[&](bool extended){
+            if(navMode==NavAuto&&running&&aimTier==0)engageBoss(aimId,aimCell,now);
             intent=1;
             if(inHazard)status="Kiting out of ground effect";
             else if(needKite)status=(aimTier==0)?"Kiting Unique / Boss":(aimTier==1)?"Kiting Rare":"Kiting & casting";
@@ -2733,34 +2802,48 @@ struct Logic {
             status="Waiting for Pick My Loot";
             return;
         }
-        if(tryEnterInteract(now,2))return;
+        if(!holdingPit&&tryEnterInteract(now,2))return;
 
         if(hasEnemy&&!deferBoss){
             enterCombat(true);
             return;
         }
 
-        // Tier 5: Safe Interactions — Supplies, Chests, Strongboxes, Clasped Hands, Troves, Effigies.
-        if(tryEnterInteract(now,5))return;
+        if(holdingPit){
+            // A phase transition must not restore an old frontier or interaction route.
+            if(!engagedBossId&&dist(player,spawnPoint)>18*18){
+                setGoal(spawnPoint,GoalAreaRoom);
+            }else if(hasLiveBoss&&liveBossId==engagedBossId&&dist(player,liveBossPos)>12*12){
+                setGoal(liveBossPos,GoalLiveBoss);
+            }else{
+                hasGoal=false;goalKind=GoalNone;
+                route->reset();
+                status="Waiting for boss in arena";
+                return;
+            }
+        }else{
+            // Tier 5: Safe Interactions — Supplies, Chests, Strongboxes, Clasped Hands, Troves, Effigies.
+            if(tryEnterInteract(now,5))return;
 
-        // Tier 6: Wave-Spawning Mechanics — Breach / Abyss -> Essence -> Ritual / Incursion -> Expedition.
-        if(tryEnterInteract(now,6))return;
-        if(prepareExpeditionStep()){
-            intent=5;
-            status=(expAction==1)?"Expedition: placing optimal charge":"Expedition: detonating charges";
-            return;
+            // Tier 6: Wave-Spawning Mechanics — Breach / Abyss -> Essence -> Ritual / Incursion -> Expedition.
+            if(tryEnterInteract(now,6))return;
+            if(prepareExpeditionStep()){
+                intent=5;
+                status=(expAction==1)?"Expedition: placing optimal charge":"Expedition: detonating charges";
+                return;
+            }
+
+            // Auto clears packs and unexplored areas before committing to the boss.
+            if(navMode==NavCombatOnly){
+                status="No enemies in range";
+                return;
+            }
+
+            updateVisitedCandidates();
+            selectNavigationGoal();
         }
 
-        // Auto clears packs and unexplored areas before committing to the boss.
-        if(navMode==NavCombatOnly){
-            status="No enemies in range";
-            return;
-        }
-
-        updateVisitedCandidates();
-        selectNavigationGoal();
-
-        if(deferBoss&&(!hasGoal||goalKind==GoalLiveBoss||goalKind==GoalAreaRoom||goalKind==GoalTile)){
+        if(!holdingPit&&deferBoss&&(!hasGoal||goalKind==GoalLiveBoss||goalKind==GoalAreaRoom||goalKind==GoalTile)){
             enterCombat(false);
             return;
         }
