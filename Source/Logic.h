@@ -34,10 +34,11 @@ enum InteractKind : int {
     InteractEssence  = 3, // Tier 6: Imprisoned Essence monsters / Essence Monoliths
     InteractSpecial  = 4, // Tier 5: Effigies, Reliquaries, Azmeri Wisps
     InteractMechanic = 5, // Tier 6: Click-to-activate wave mechanics (Ritual Altar, Incursion devices)
-    InteractWalkOver = 6, // Tier 6: Walk-through wave triggers (Breach starter, Abyss crack)
+    InteractWalkOver = 6, // Abyss crack
+    InteractBreach   = 8, // Enter and hold the start point
     InteractDelirium = 7, // Tier 2 (<=35c) / Tier 6 (>35c): Delirium Mirror walk-through trigger
 };
-static inline bool isWalkOverKind(int k){return k==InteractWalkOver||k==InteractDelirium;}
+static inline bool isWalkOverKind(int k){return k==InteractBreach||k==InteractWalkOver||k==InteractDelirium;}
 
 struct ExpNode {
     Cell p;
@@ -149,6 +150,7 @@ enum EntityMetaFlags : uint32_t {
     MetaGroundEffectPath          = 1u << 28,
     MetaStrongbox                 = 1u << 29,
     MetaPortal                    = 1u << 30,
+    MetaSupplyContainer           = 1u << 31,
 };
 
 struct EntityMeta {
@@ -160,6 +162,7 @@ struct EntityMeta {
     uintptr_t modsAddr;
     uintptr_t terrainPathAddr;
     bool travelTerrain;
+    bool containerTerrain;
     uint32_t flags;
     uint8_t modsRarity;
     uint8_t expWeight;
@@ -458,6 +461,15 @@ struct Logic {
     Cell liveBossPos{},nearestMonsterPos{},densePackPos{};
     unsigned liveBossId=0,engagedBossId=0;
     U64 bossHoldUntil=0;
+    unsigned foughtBoss=0;
+    U64 lastFoughtAt=0;
+    unsigned beforeDeath[kMaxLoot]{};
+    int beforeDeathCount=0;
+    bool freshBossLoot=false;
+    U64 bossDropDeadline=0,bossPickupDeadline=0,lastBossLootAt=0;
+    unsigned breachId=0;
+    Cell breachCenter{};
+    U64 breachEntered=0,breachUntil=0;
     bool insideBossArea=false;
     Cell lastBossPos{},spawnPoint{};
     bool hasLiveBoss=false,hasNearestMonster=false,hasDensePack=false;
@@ -624,6 +636,9 @@ struct Logic {
         hasGoal=ambiguous=inMap=false;
         hasLiveBoss=hasNearestMonster=hasDensePack=false;
         liveBossId=engagedBossId=0;bossHoldUntil=0;insideBossArea=false;
+        foughtBoss=0;lastFoughtAt=0;beforeDeathCount=0;freshBossLoot=false;
+        bossDropDeadline=bossPickupDeadline=lastBossLootAt=0;
+        breachId=0;breachEntered=breachUntil=0;
         nearestMonsterDist=0x3fffffff;
         densePackWeight=densePackCount=nMobNodes=0;
         hasTrackPos=false;headX=headY=0.f;
@@ -870,6 +885,14 @@ struct Logic {
         return isHardBreakablePath(path)||isSoftContainerPath(path);
     }
 
+    // A specific container name is required for props without a Chest component.
+    static bool supplyContainer(const char* name){
+        return containsCI(name,"supplies")||containsCI(name,"supplychest")||
+               containsCI(name,"supply_chest")||containsCI(name,"supplycrate")||
+               containsCI(name,"supplywagon")||containsCI(name,"supplycart")||
+               containsCI(name,"strongbox")||containsCI(name,"strong_box");
+    }
+
     static bool isLeagueSupplyPath(const char* path){
         if(!path||!path[0])return false;
         return containsCI(path,"suppl")||containsCI(path,"conqueror")||
@@ -969,8 +992,11 @@ struct Logic {
 
     static bool isBreachWalkPath(const char* path){
         if(!path||!path[0])return false;
-        return glob("*breach*starter*",path)||glob("*breach*hand*",path)||
-               glob("*breach*object*",path)||glob("*breach*spawner*",path);
+        if(containsCI(path,"clasped")||containsCI(path,"chest")||containsCI(path,"reward"))return false;
+        return glob("*breach*start*",path)||glob("*breach*hand*",path)||
+               glob("*breach*object*",path)||glob("*breach*spawner*",path)||
+               glob("*breach*trigger*",path)||glob("*breach*initiator*",path)||
+               glob("breach",path)||glob("*/breach",path);
     }
 
     static bool isRitualPath(const char* path){
@@ -1101,7 +1127,8 @@ struct Logic {
         if(isExpeditionDetonatorPath(buf))m.flags|=MetaExpDetonator;
         if(containsCI(buf,"visibleservergroundeffect")||containsCI(buf,"ground_effects")||containsCI(buf,"volatile"))
             m.flags|=MetaGroundEffectPath;
-        if(containsCI(buf,"strongbox"))m.flags|=MetaStrongbox;
+        if(containsCI(buf,"strongbox")||containsCI(buf,"strong_box"))m.flags|=MetaStrongbox;
+        if(supplyContainer(buf))m.flags|=MetaSupplyContainer;
         if(containsCI(buf,"portal")||containsCI(buf,"waypoint")||
            isCheckpointPath(buf)||containsCI(buf,"areatransition")||
            containsCI(buf,"stash")||containsCI(buf,"mapdevice")||
@@ -1136,6 +1163,9 @@ struct Logic {
 
         if(isPortalPath(iconBuf)||containsCI(iconBuf,"transition")||containsCI(iconBuf,"entrance")||containsCI(iconBuf,"exit"))m.flags|=MetaPortal;
         if(isCheckpointPath(iconBuf))m.flags|=MetaCheckpoint;
+        if(supplyContainer(iconBuf))m.flags|=MetaSupplyContainer;
+        if(isBreachWalkPath(iconBuf))m.flags|=MetaBreachWalk;
+        if(isEssencePath(iconBuf)&&!containsCI(iconBuf,"reward"))m.flags|=MetaEssence;
         if(isLeagueSupplyPath(iconBuf))m.flags|=MetaLeagueSupply;
         if(isExcludedMinimapIcon(iconBuf))m.flags|=MetaExcludedMinimapIcon;
         if(isCheckpointPath(iconBuf)||containsCI(iconBuf,"waypoint")||
@@ -1162,7 +1192,8 @@ struct Logic {
             }
             // 2. Ground loot tracking for Pick My Loot (Priority 2 yield)
             if(e->entity_type==PSDK_ENTITY_TYPE_ITEM){
-                if(b.lootYieldEnabled&&e->id&&c&&c->targetable&&d<=b.lootRange*b.lootRange&&b.nCurLoot<kMaxLoot){
+                if(b.lootYieldEnabled&&e->id&&c&&c->targetable&&(d<=b.lootRange*b.lootRange||
+                   ((b.foughtBoss||b.bossDropDeadline)&&dist(p,b.lastBossPos)<=24*24))&&b.nCurLoot<kMaxLoot){
                     b.curLoot[b.nCurLoot++]={e->id,d,c->targetable};
                 }
                 return 1;
@@ -1287,7 +1318,7 @@ struct Logic {
                 }
             }
 
-            const uint32_t mf=meta.flags;
+            uint32_t mf=meta.flags;
             const bool hasPath=(mf&MetaHasPath)!=0;
             const bool hasIconPath=(mf&MetaHasIconPath)!=0;
 
@@ -1318,9 +1349,11 @@ struct Logic {
                     if(b.readStr(e->tgt_path_addr,tgt,sizeof(tgt))){
                         meta.terrainPathAddr=e->tgt_path_addr;
                         meta.travelTerrain=isPortalPath(tgt)||isCheckpointPath(tgt);
+                        meta.containerTerrain=supplyContainer(tgt);
                     }
                 }
                 protectedObject=meta.terrainPathAddr==e->tgt_path_addr&&meta.travelTerrain;
+                if(meta.terrainPathAddr==e->tgt_path_addr&&meta.containerTerrain)mf|=MetaSupplyContainer;
             }
             if(protectedObject){
                 // Label placement can shift independently of the projected model.
@@ -1377,21 +1410,28 @@ struct Logic {
             }
 
             // 3. Nearby & memory-known world interactables & Endgame Mechanics (NO Vases/Pots/Urns/Breakables!).
+            // Breach starters can be pure proximity triggers without a Targetable.
+            bool starter=b.mechBreach&&(mf&MetaBreachWalk)&&!isChestOrShrine&&!isValuableSubtype&&
+                         !blockedType&&isInteractType&&e->id&&(inRange||(b.interactScreenRare&&d<=150*150))&&
+                         !b.isInteractIgnored(e->id,b.scanNow);
+            if(starter){
+                ComponentAddressesAbi empty{};
+                b.tryAddInteract(e,c?c:&empty,p,d,inRange,InteractBreach,true);
+                return 1;
+            }
             if(wantInteract){
                 if(hasPath&&((mf&MetaExcludedBase)||
                              ((mf&MetaHardBreakable)&&!(mf&MetaStrongbox))||
-                             ((mf&MetaSoftContainer)&&!isValuable&&!(mf&MetaLeagueSupply))))return 1;
+                             ((mf&MetaSoftContainer)&&!isValuable&&!(mf&(MetaLeagueSupply|MetaSupplyContainer)))))return 1;
                 if(hasIconPath&&(mf&MetaExcludedIconHard))return 1;
                 int kind=InteractNone;
                 bool highVal=false;
 
                 // --- Endgame Mechanics first ---
-                if(b.mechEssence&&(mf&MetaEssence)&&c->targetable){
+                if(b.mechEssence&&(mf&MetaEssence)&&!isChestOrShrine&&!isValuableSubtype&&c->targetable){
                     kind=InteractEssence;highVal=true;
                 }else if(b.mechDelirium&&(mf&MetaDeliriumMirror)){
                     kind=InteractDelirium;highVal=true;
-                }else if(b.mechBreach&&(mf&MetaBreachWalk)){
-                    kind=InteractWalkOver;highVal=true;
                 }else if(b.mechAbyss&&(mf&MetaAbyssWalk)){
                     kind=InteractWalkOver;highVal=true;
                 }else if(b.mechAbyss&&(mf&MetaAbyssChest)){
@@ -1402,7 +1442,7 @@ struct Logic {
                     kind=InteractMechanic;highVal=true;
                 }else if(b.interactEnabled){
                     // --- Standard World Interactables (Shrines, Supplies, Chests, Strongboxes, Breach Hands, Effigies) ---
-                    bool supplyPath=(mf&MetaLeagueSupply)!=0;
+                    bool supplyPath=(mf&(MetaLeagueSupply|MetaSupplyContainer|MetaStrongbox))!=0;
                     bool iconSupply=hasIconPath&&c->targetable&&
                         !(mf&MetaExcludedMinimapIcon)&&
                         (!hasPath||(!(mf&MetaExcludedMinimapFallback)&&!(mf&MetaHardBreakable)));
@@ -1424,8 +1464,9 @@ struct Logic {
                         if(b.interactSpecial)kind=InteractSpecial;
                     }else if(c->targetable){
                         // Rarity and a minimap marker alone do not identify a container.
-                        if(hasPath&&!(mf&MetaExcludedMinimapFallback)&&
-                           ((mf&MetaKnownNormalChest)||isValuableSubtype)){
+                        if(e->is_chest_opened)return 1;
+                        if(isValuableSubtype||((mf&MetaSupplyContainer)&&!(mf&MetaExcludedMinimapFallback))||
+                           (hasPath&&!(mf&MetaExcludedMinimapFallback)&&(mf&MetaKnownNormalChest))){
                             if(b.interactChests){kind=InteractChest;highVal=true;}
                         }else if(hasPath&&!(mf&MetaExcludedMinimapFallback)&&(mf&MetaSpecialInteract)){
                             if(b.interactSpecial)kind=InteractSpecial;
@@ -1440,9 +1481,13 @@ struct Logic {
             return 1;
         }
 
-        if(b.engagedBossId&&e->id==b.engagedBossId&&e->hp_max>1&&e->hp_current==0&&
-           e->entity_state!=PSDK_ENTITY_STATE_PINNACLE_BOSS_HIDDEN){
-            b.engagedBossId=0;b.bossHoldUntil=0;
+        if(e->id&&e->hp_max>1&&e->hp_current==0&&e->entity_state!=PSDK_ENTITY_STATE_PINNACLE_BOSS_HIDDEN){
+            if(e->id==b.engagedBossId){b.engagedBossId=0;b.bossHoldUntil=0;}
+            if(e->id==b.foughtBoss){
+                b.foughtBoss=0;
+                b.bossDropDeadline=b.scanNow+10000;
+                b.bossPickupDeadline=b.lastBossLootAt=0;
+            }
         }
 
         // Monster filtering: ONLY attack real hostile enemies with a valid live health bar,
@@ -1493,7 +1538,8 @@ struct Logic {
             if(!b.h->components.read_positioned(c->positioned,&pos)||!pos.valid||pos.is_friendly)return 1;
             TargetableAbi tg{};
             if(!b.h->components.read_targetable(c->targetable,&tg)||!tg.valid||
-               !tg.is_targetable||tg.hidden_from_player)return 1;
+               tg.hidden_from_player)return 1;
+            if(!tg.is_targetable&&(!couldBeEssence||!tg.is_highlightable))return 1;
 
             // Enumerate buffs only for shootable combat targets, bosses, or potential Essence rares.
             bool buffBlocked=false,buffEssence=false;
@@ -1510,7 +1556,7 @@ struct Logic {
                 return 1;
             }
 
-            if(!tg.is_highlightable||buffBlocked)return 1;
+            if(!tg.is_targetable||!tg.is_highlightable||buffBlocked)return 1;
 
             if(c->life&&b.h->components.read_life&&(hasCombatLos||isBoss||e->hp_max<=0)){
                 LifeAbi lf{};
@@ -1573,7 +1619,18 @@ struct Logic {
 
     void tryAddInteract(const EntityInfoAbi* e,const ComponentAddressesAbi* c,Cell p,int d,bool inRange,int kind,bool highVal,int rarity=0){
         float sx=0,sy=0;
-        bool projected=worldToScreenFast(e->world_x,e->world_y,e->world_z,sx,sy);
+        // Aim at the model body. Retry lower and higher when an object remains unopened.
+        int attempt=interactAttempts(e->id,scanNow);
+        float z=e->world_z;
+        if((kind==InteractChest||kind==InteractEssence)&&attempt%3!=2&&
+           e->model_bounds_z>0.f&&e->model_bounds_z<500.f)
+            z+=e->model_bounds_z*(attempt%3==0?.45f:.72f);
+        bool projected=worldToScreenFast(e->world_x,e->world_y,z,sx,sy);
+        if(projected&&(kind==InteractChest||kind==InteractEssence)&&
+           !(e->model_bounds_z>0.f&&e->model_bounds_z<500.f)){
+            float offset=kind==InteractEssence?26.f:14.f;
+            sy-=offset*(snap.screen_height/1080.f)*(attempt%3==0?1.f:attempt%3==1?1.7f:0.f);
+        }
         bool hasSafeScreen=projected&&safePoint(sx,sy);
 
         // Beyond interactRange: accept any memory-known high-value object / mechanic (up to 150c),
@@ -1594,8 +1651,8 @@ struct Logic {
         int score=effD;
         if(kind==InteractShrine)score=effD*45/100;
         else if(kind==InteractDelirium)score=effD*48/100;
-        else if(kind==InteractWalkOver)score=effD*45/100;          // Tier 6a: Breach / Abyss
-        else if(kind==InteractEssence)score=effD*65/100+2000;      // Tier 6b: Essence
+        else if(kind==InteractBreach||kind==InteractWalkOver)score=effD*45/100;          // Tier 6a: Breach / Abyss
+        else if(kind==InteractEssence)score=effD*65/100+2000+(e->entity_type==PSDK_ENTITY_TYPE_MONSTER?500:0);      // Tier 6b: Essence
         else if(kind==InteractMechanic)score=effD*85/100+5000;     // Tier 6c: Ritual / Incursion
         else if(highVal)score=effD*58/100;
         else if(kind==InteractSpecial)score=effD*75/100;
@@ -1623,7 +1680,9 @@ struct Logic {
 
     static bool isEssenceBuffName(const char* name){
         if(!name||!*name)return false;
-        return containsCI(name,"essence")||containsCI(name,"frozen_in_time")||containsCI(name,"imprisoned");
+        return containsCI(name,"frozen_in_time")||containsCI(name,"imprisoned")||
+               (containsCI(name,"essence")&&(containsCI(name,"frozen")||containsCI(name,"crystal")||
+                containsCI(name,"stasis")||containsCI(name,"monolith")||containsCI(name,"trapped")));
     }
 
     static bool isUntargetableBuffName(const char* name){
@@ -1804,7 +1863,7 @@ struct Logic {
     }
 
     void updateLootPriority(U64 now,bool canWait){
-        nearbyLootCount=0;
+        nearbyLootCount=0;freshBossLoot=false;
         if(!lootYieldEnabled){
             lootWaitActive=false;
             lootWaitUntil=0;
@@ -1821,6 +1880,17 @@ struct Logic {
             visIds[nVis++]=lc.id;
         }
         nearbyLootCount=nVis;
+        // Loot left over from earlier packs must not end the death-animation wait.
+        if(bossDropDeadline){
+            for(int i=0;i<nVis&&!freshBossLoot;i++){
+                bool old=false;
+                for(int j=0;j<beforeDeathCount;j++)if(visIds[i]==beforeDeath[j]){old=true;break;}
+                if(!old)freshBossLoot=true;
+            }
+        }else{
+            beforeDeathCount=nVis;
+            for(int i=0;i<nVis;i++)beforeDeath[i]=visIds[i];
+        }
         // Don't spend the pickup window while toggled off, fighting a pack,
         // or while the host is driving. Start it when Walker could actually yield.
         if(!canWait){
@@ -1881,6 +1951,59 @@ struct Logic {
         lootWaitActive=(nVis>0&&lootWaitUntil>0&&now<lootWaitUntil);
     }
 
+    // A death event precedes the drop animation. Keep a quiet period between
+    // pickup batches, but never wait forever for a filtered or ignored item.
+    bool waitingForBossLoot(U64 now){
+        if(!bossDropDeadline)return false;
+        if(lootYieldEnabled){
+            if(freshBossLoot&&(bossPickupDeadline||now<bossDropDeadline)){
+                if(!bossPickupDeadline)bossPickupDeadline=now+8000;
+                lastBossLootAt=now;
+            }
+            if(!bossPickupDeadline&&now<bossDropDeadline)return true;
+            if(bossPickupDeadline&&now<bossPickupDeadline&&now<lastBossLootAt+1500)return true;
+        }
+        bossDropDeadline=bossPickupDeadline=lastBossLootAt=0;
+        return false;
+    }
+
+    // Walk into a Breach and stay for the activation animation. Its starter
+    // may disappear before the first wave is visible.
+    bool beginBreach(U64 now,bool running){
+        if(!mechBreach||!tryEnterInteract(now,InteractBreach))return false;
+        if(!running||interactDistSq>4*4||interactNeedsRoute||intent!=3)return true;
+        breachId=interactId;
+        breachCenter=interactCell;
+        breachEntered=now;
+        breachUntil=now+10000;
+        ignoreInteract(breachId,now,20000);
+        hasGoal=false;goalKind=GoalNone;route->reset();
+        intent=0;status="Standing on Breach";
+        return true;
+    }
+
+    bool updateBreach(U64 now,bool hasEnemy,Cell& wave){
+        if(!breachId)return false;
+        if(!mechBreach||navMode==NavCombatOnly||now>=breachUntil||now>=breachEntered+65000||
+           dist(player,breachCenter)>100*100){
+            breachId=0;
+            return false;
+        }
+        int best=0x7fffffff;
+        wave=player;
+        for(int i=0;i<nMobNodes;i++){
+            const auto& mob=mobNodes[i];
+            if(mob.d<best&&dist(mob.p,breachCenter)<=75*75&&grid.clearSpellLine(player,mob.p)){
+                best=mob.d;wave=mob.p;
+            }
+        }
+        if(hasEnemy||!same(wave,player)){
+            if(hasEnemy)ignoreInteract(breachId,now,120000);
+            breachUntil=now+8000;
+        }
+        return true;
+    }
+
     static bool matchesInteractTier(int kind,int effD,int tierFilter){
         if(tierFilter==0)return true;
         int t2Sq=kTier2Range*kTier2Range;
@@ -1888,6 +2011,7 @@ struct Logic {
             // Tier 2: Instant Buffs & Triggers (Shrines & Delirium Mirrors within 35 cells)
             return (kind==InteractShrine||kind==InteractDelirium)&&effD<=t2Sq;
         }
+        if(tierFilter==InteractBreach)return kind==InteractBreach;
         if(tierFilter==5){
             // Tier 5: Safe Interactions (Supplies, Chests, Clasped Hands, Troves, Effigies, distant Shrines)
             return kind==InteractChest||kind==InteractSpecial||(kind==InteractShrine&&effD>t2Sq);
@@ -1915,6 +2039,7 @@ struct Logic {
             int effD=low(t.d,t.approachD);
             if(!matchesInteractTier(t.kind,effD,tierFilter))continue;
             // In Combat-Only mode, never walk toward distant props — only click if already in reach.
+            if(navMode==NavCombatOnly&&t.kind==InteractBreach)continue;
             if(navMode==NavCombatOnly&&effD>kInteractClickDist*kInteractClickDist)continue;
 
             // Never walk into an active Ground Effect hazard to open a chest/mechanic.
@@ -1950,7 +2075,8 @@ struct Logic {
                     if(tg.hidden_from_player)continue;
                     bool chestReady=chestConfirmed&&(chestLabelVis||tg.is_highlightable||
                                                      (t.rarity>=1&&effD>kInteractClickDist*kInteractClickDist));
-                    if(!tg.is_targetable&&!chestReady)continue;
+                    bool highlighted=tg.is_highlightable&&(t.kind==InteractChest||t.kind==InteractEssence);
+                    if(!tg.is_targetable&&!chestReady&&!highlighted)continue;
                 }else if(!chestConfirmed&&!shrineConfirmed){
                     continue;
                 }
@@ -1967,7 +2093,7 @@ struct Logic {
             aimX=sx;aimY=sy;aimId=t.id;
             interactId=t.id;
             interactKind=t.kind;
-            interactDistSq=effD;
+            interactDistSq=t.kind==InteractBreach?t.d:effD;
             interactCell=t.p;
             interactApproach=t.approach;
             interactHasDirectScreen=t.hasScreen;
@@ -2019,7 +2145,8 @@ struct Logic {
             case InteractEssence:  status="Releasing Essence"; break;
             case InteractSpecial:  status="Activating Effigy / Special"; break;
             case InteractMechanic: status="Activating Ritual / Incursion"; break;
-            case InteractWalkOver: status="Triggering Breach / Abyss"; break;
+            case InteractBreach:   status="Entering Breach"; break;
+            case InteractWalkOver: status="Triggering Abyss"; break;
             default:               status="Interacting"; break;
         }
         return true;
@@ -2750,6 +2877,7 @@ struct Logic {
         interactHasDirectScreen=false;
         interactHighValue=false;
         hasLiveBoss=false;liveBossId=0;
+        if(foughtBoss&&now>lastFoughtAt+15000)foughtBoss=0;
         scanBossArea(now,running);
         hasNearestMonster=false;
         nearestMonsterDist=0x3fffffff;
@@ -2765,9 +2893,14 @@ struct Logic {
             if(inBossEncounter(liveBossId,liveBossPos,d))engageBoss(liveBossId,liveBossPos,now);
         }
         bool holdingPit=bossHoldUntil>now;
+        Cell wave{};
+        bool doingBreach=updateBreach(now,hasEnemy,wave);
+        if(doingBreach&&hasEnemy&&aimTier==0)hasImmediateEnemy=true;
         bool deferBoss=navMode==NavAuto&&hasEnemy&&aimTier==0&&!hasImmediateEnemy;
         evaluateKiteAndDodge(hasEnemy&&!deferBoss);
         updateLootPriority(now,running&&!hostAutoActive&&!hasImmediateEnemy&&!inHazard);
+
+        bool bossLoot=waitingForBossLoot(now);
 
         // Tier 0 (Safety): immediately step out of lethal Ground Effects when no enemy is in range.
         if(inHazard&&hasKiteAim&&(!hasEnemy||deferBoss)&&navMode!=NavCombatOnly){
@@ -2778,7 +2911,11 @@ struct Logic {
         }
 
         auto enterCombat=[&](bool extended){
-            if(navMode==NavAuto&&running&&aimTier==0)engageBoss(aimId,aimCell,now);
+            if(running&&aimTier==0){
+                lastFoughtAt=now;foughtBoss=aimId;lastBossPos=aimCell;
+                bossDropDeadline=bossPickupDeadline=lastBossLootAt=0;
+                if(navMode==NavAuto)engageBoss(aimId,aimCell,now);
+            }
             intent=1;
             if(inHazard)status="Kiting out of ground effect";
             else if(needKite)status=(aimTier==0)?"Kiting Unique / Boss":(aimTier==1)?"Kiting Rare":"Kiting & casting";
@@ -2797,12 +2934,17 @@ struct Logic {
 
         // The cursor signal is checked independently on the render thread.
         // Give a fresh drop a chance before shrines, mechanics and travel.
+        if(bossLoot){
+            intent=4;
+            status=bossPickupDeadline?"Waiting for boss pickup":"Waiting for boss drops";
+            return;
+        }
         if(lootWaitActive){
             intent=4;
             status="Waiting for Pick My Loot";
             return;
         }
-        if(!holdingPit&&tryEnterInteract(now,2))return;
+        if(!holdingPit&&!doingBreach&&tryEnterInteract(now,2))return;
 
         if(hasEnemy&&!deferBoss){
             enterCombat(true);
@@ -2821,7 +2963,14 @@ struct Logic {
                 status="Waiting for boss in arena";
                 return;
             }
+        }else if(doingBreach){
+            if(now<breachEntered+2000||same(player,wave)){
+                status=now<breachEntered+2000?"Standing on Breach":"Waiting for Breach wave";
+                return;
+            }
+            setGoal(wave,GoalMonster);
         }else{
+            if(beginBreach(now,running))return;
             // Tier 5: Safe Interactions — Supplies, Chests, Strongboxes, Clasped Hands, Troves, Effigies.
             if(tryEnterInteract(now,5))return;
 

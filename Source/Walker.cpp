@@ -5,7 +5,7 @@
 #include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="3.0.5";
+static constexpr char version[]="3.0.6";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -510,6 +510,10 @@ struct Walker final : PluginV6 {
     U64 expNextActAt=0,expApproachAt=0;
     U64 runStartedAt=0,lastLogicTick=0,progressAt=0,stamp=0,stampAt=0,settingsUntil=0;
     Cell anchor{},interactAnchor{},expAnchor{};
+    unsigned hoverId=0,clickTarget=0;
+    U64 clickTargetAt=0;
+    U64 hoverAt=0;
+    float hoverX=0,hoverY=0;
     unsigned interactApproachId=0;
     int lastNavGoalKind=GoalNone;
     static constexpr int kMaxSecTargets=32;
@@ -858,6 +862,7 @@ struct Walker final : PluginV6 {
     }
 
     void pauseTick(const char* why){
+        hoverId=clickTarget=0;
         input.releaseAll();
         runningNow=false;
         __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
@@ -921,7 +926,7 @@ struct Walker final : PluginV6 {
         postReload();
         syncEntityScanFlags();
         if(cfg.backgroundWorker)startWorker();
-        b.logInfo("Walker 3.0.5 enabled");
+        b.logInfo("Walker 3.0.6 enabled");
     }
 
     void OnDisable()override{
@@ -1230,7 +1235,7 @@ struct Walker final : PluginV6 {
             ImGui::SameLine();
             ImGui::TextUnformatted(capture==5?"Press key...":Hotkeys::label(cfg.expeditionKey,ekey));
         }
-        changed|=ImGui::Checkbox("Breach (trigger hand & open Clasped Hands)###mechBreach",&cfg.mechBreach);
+        changed|=ImGui::Checkbox("Breach (stand on starter, fight waves & open Clasped Hands)###mechBreach",&cfg.mechBreach);
         ImGui::SameLine(0.f,16.f);
         changed|=ImGui::Checkbox("Ritual (activate Altars)###mechRitual",&cfg.mechRitual);
         changed|=ImGui::Checkbox("Delirium (walk through Mirrors)###mechDelirium",&cfg.mechDelirium);
@@ -1607,6 +1612,8 @@ struct Walker final : PluginV6 {
         float ox=view.hasPlayerScreen?view.playerScreenX:liveSnap.screen_width*0.5f;
         float oy=view.hasPlayerScreen?view.playerScreenY:liveSnap.screen_height*0.47f;
 
+        if(view.intent!=3||view.interactId!=hoverId||now>hoverAt+300)hoverId=0;
+        if(view.intent!=3||view.interactId!=clickTarget)clickTarget=0;
         if(view.intent==4){
             input.releaseAll();
             progressAt=0;
@@ -1715,6 +1722,7 @@ struct Walker final : PluginV6 {
            (view.guards.suppressed||view.scannedAt<runStartedAt||now>view.scannedAt+100||
             liveSnap.screen_width!=view.snap.screen_width||liveSnap.screen_height!=view.snap.screen_height||
             fabsf(liveSnap.player.grid_x-view.player.x)>4.f||fabsf(liveSnap.player.grid_y-view.player.y)>4.f)){
+            hoverId=0;
             input.releaseMove();
             expPlaceStage=0;
             return;
@@ -1725,9 +1733,9 @@ struct Walker final : PluginV6 {
             progressAt=0;
             expPlaceStage=0;expApproachAt=0;
 
-            // Walk-over triggers (Delirium Mirror, Breach hand, Abyss crack): walk straight through them!
+            // Breach activation is timed in Logic after reaching the actual center.
             if(isWalkOverKind(view.interactKind)){
-                if(view.interactDistSq<=10*10){
+                if(view.interactKind!=InteractBreach&&view.interactDistSq<=10*10){
                     input.releaseMove();
                     postInteractIgnore(view.interactId,now,15000);
                     interactApproachId=0;interactApproachAt=0;interactStartAt=0;
@@ -1736,16 +1744,46 @@ struct Walker final : PluginV6 {
                 }
             }else{
                 int attempts=view.interactAttemptsCur;
-                int effClickDist=(attempts>=2)?10:Logic::kInteractClickDist;
+                bool precise=view.interactKind==InteractEssence||view.interactKind==InteractChest;
+                int effClickDist=precise?(attempts>=2?8:13):(attempts>=2?10:Logic::kInteractClickDist);
                 const int clickDistSq=effClickDist*effClickDist;
                 if(view.interactHasDirectScreen&&view.interactDistSq<=clickDistSq&&!view.interactNeedsRoute){
                     interactApproachId=0;
                     interactApproachAt=0;
                     interactStartAt=0;
+                    if(precise){
+                        if(!clickTarget){clickTarget=view.interactId;clickTargetAt=now;}
+                        // Also bound retries when projection jitter prevents a settled hover.
+                        if(now-clickTargetAt>6500){
+                            input.releaseMove();
+                            hoverId=clickTarget=0;
+                            postInteractIgnore(view.interactId,now,25000);
+                            return;
+                        }
+                    }
                     if(now>=nextInteractAt&&!input.pulsedKey&&!input.pulsedMouseBtn){
-                        if(input.interactAt(view.guards,liveSnap,view.aimX,view.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
+                        if(precise){
+                            input.releaseMove();
+                            // Give the game time to highlight the object, then require a fresh scan.
+                            if(!hoverId||fabsf(hoverX-view.aimX)>6.f||fabsf(hoverY-view.aimY)>6.f){
+                                hoverId=0;
+                                if(view.guards.blocksInteraction(view.aimX,view.aimY))return;
+                                RGInput mv{};
+                                long dx=0,dy=0;
+                                if(!InputDriver::toVirtualScreen(liveSnap,view.aimX,view.aimY,dx,dy))return;
+                                mv.m.x=dx;mv.m.y=dy;
+                                mv.m.flags=0xC001;
+                                if(SendInput(1,&mv,sizeof(mv))!=1)return;
+                                hoverId=view.interactId;hoverAt=now;
+                                hoverX=view.aimX;hoverY=view.aimY;
+                                return;
+                            }
+                            if(now<hoverAt+85||view.scannedAt<=hoverAt)return;
+                            hoverId=0;
+                        }
+                        if(input.interactAt(view.guards,liveSnap,view.aimX,view.aimY,cfg.interactKey,high(precise?65:25,cfg.castHoldMs),now)){
                             postInteractAttempt(view.interactId,now,view.interactHighValue);
-                            nextInteractAt=now+400;
+                            nextInteractAt=now+(view.interactKind==InteractEssence?550:400);
                             ++interactCount;
                         }
                     }else{
@@ -1755,6 +1793,7 @@ struct Walker final : PluginV6 {
                 }
             }
 
+            hoverId=clickTarget=0;
             // Progress-aware approach toward walkable edge / A* route waypoint:
             if(interactApproachId!=view.interactId){
                 interactApproachId=view.interactId;

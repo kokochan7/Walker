@@ -100,13 +100,18 @@ static void checkLootCursor(){
     UnmapViewOfFile(data);CloseHandle(map);
 }
 
-enum Scenario { Boss=1, Close=2, Pack=4, Chest=8, Shrine=16, Loot=32, Enemy=64, Hidden=128, Ritual=256, DeadBoss=512, Phased=1024, NewPhase=2048 };
+enum Scenario { Boss=1, Close=2, Pack=4, Chest=8, Shrine=16, Loot=32, Enemy=64, Hidden=128, Ritual=256, DeadBoss=512, Phased=1024, NewPhase=2048, Breach=4096, Center=8192, Essence=16384, Blue=32768, Rare=65536, Box=131072, Opened=262144, Hand=524288, Imprisoned=1048576, Released=2097152 };
 static int scenario=0;
 static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
     auto emit=[&](int type,unsigned id,int x,int rarity,const char* path=nullptr){
         ComponentAddressesAbi c{};c.positioned=c.targetable=c.life=1;
         EntityInfoAbi e{};e.is_valid=1;e.entity_type=type;e.id=id;e.rarity=rarity;
         e.hp_current=e.hp_max=100;e.grid_x=x;e.world_x=x*10;e.grid_y=34;e.world_y=340;
+        if(id==76)c.targetable=0;
+        if(id==81){c.buffs=1;if(scenario&Imprisoned)c.targetable=3;}
+        if(id==78)e.entity_subtype=PSDK_ENTITY_SUBTYPE_LARGE_STRONGBOX;
+        if(id==79)e.is_chest_opened=(scenario&Opened)!=0;
+        if(id==80)e.entity_subtype=PSDK_ENTITY_SUBTYPE_BREACH_CHEST;
         if(id==50&&(scenario&NewPhase))e.id=51;
         if(id==50&&(scenario&DeadBoss))e.hp_current=0;
         if(id==50&&(scenario&Phased))e.entity_state=PSDK_ENTITY_STATE_PINNACLE_BOSS_HIDDEN;
@@ -114,6 +119,12 @@ static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
         if(type==PSDK_ENTITY_TYPE_ITEM&&(scenario&Hidden))c.targetable=2;
         visit(&e,&c,ud);
     };
+    if(scenario&(Imprisoned|Released))emit(PSDK_ENTITY_TYPE_MONSTER,81,19,2);
+    if(scenario&Breach)emit(PSDK_ENTITY_TYPE_RENDERABLE,76,(scenario&Center)?12:19,0,"Metadata/Breach/BreachStarter");
+    if(scenario&Essence)emit(PSDK_ENTITY_TYPE_OTHER_IMPORTANT,77,17,0,"Metadata/Essence/Monolith");
+    if(scenario&Box)emit(PSDK_ENTITY_TYPE_OTHER_IMPORTANT,78,18,0);
+    if(scenario&(Blue|Rare))emit(PSDK_ENTITY_TYPE_RENDERABLE,79,17,(scenario&Blue)?1:2,"Metadata/League/Supplies/Wagon");
+    if(scenario&Hand)emit(PSDK_ENTITY_TYPE_CHEST,80,17,0,"Metadata/Breach/ClaspedHand");
     if(scenario&Boss)emit(PSDK_ENTITY_TYPE_MONSTER,50,(scenario&Close)?28:63,3);
     if(scenario&Pack)for(unsigned i=0;i<3;i++)emit(PSDK_ENTITY_TYPE_MONSTER,60+i,95+i,0);
     if(scenario&Chest)emit(PSDK_ENTITY_TYPE_CHEST,71,20,2,"Metadata/Chests/SupplyChest");
@@ -152,7 +163,8 @@ static void checkAuto(){
     scenario=Boss|Ritual|NewPhase;b.update(1760,true);
     check(b.intent==1&&b.aimId==51,"resume boss before Ritual after transition");
     scenario=Boss|DeadBoss|Chest|NewPhase;b.update(1770,true);
-    check(b.intent==3&&b.interactId==71&&!b.engagedBossId,"resume map content on boss death");
+    check(b.intent==4&&!b.engagedBossId,"wait for boss drops before chest");
+    b.lootYieldEnabled=false;
     scenario=Boss;b.navMode=NavBossOnly;b.update(1800,true);
     check(b.intent==1&&b.aimId==50,"Boss Rush retains combat priority");
     b.navMode=NavAuto;memset(b.grid.visited,1,b.grid.vw*b.grid.vh);
@@ -162,6 +174,7 @@ static void checkAuto(){
     check(b.intent==2&&b.goalKind==GoalLiveBoss,"route to boss after exploration");
     b.radius=60;
     scenario=Boss|DeadBoss;b.update(2050,true);
+    b.lootYieldEnabled=true;
     scenario=Loot|Shrine;b.update(2100,false);b.update(3200,false);
     check(!b.lootWaitActive,"standby does not spend pickup window");
     scenario|=Enemy;b.update(3300,true);b.update(4400,true);
@@ -209,6 +222,62 @@ static void checkAuto(){
     check(b.intent==1&&b.aimId==50,"attack spawned boss on visited tile");
     b.snap.area_change_counter++;b.update(19300,true);
     check(b.intent==3&&!b.engagedBossId&&!b.insideBossArea,"discard boss focus on area change");
+    scenario=Boss|Close;b.update(20000,true);
+    scenario=Boss|DeadBoss|Chest;b.update(20100,true);
+    scenario=Chest;b.update(24900,true);
+    check(b.intent==4&&b.bossDropDeadline,"boss death animation holds exploration even without drops");
+    scenario=Chest|Loot;b.update(25200,true);b.update(26700,true);
+    check(b.intent==4&&b.bossPickupDeadline,"boss pickup survives ordinary loot window");
+    scenario=Chest;b.update(26900,true);
+    check(b.intent==4,"allow another batch after pickup");
+    b.update(28400,true);
+    check(b.intent==3&&b.interactId==71,"resume content after boss pickup settles");
+    scenario=Boss|Close|Loot;b.update(29000,true);
+    scenario=Boss|DeadBoss|Chest|Loot;b.update(29100,true);
+    check(!b.bossPickupDeadline&&b.intent==4,"old ground items do not count as boss drops");
+    scenario=Chest;b.update(39300,true);
+    check(b.intent==3,"no visible boss drops cannot stall Walker");
+    scenario=Breach|Chest;b.update(40000,true);
+    check(b.intent==3&&b.interactKind==InteractBreach&&b.interactDistSq==81,"walk closer to non-targetable Breach at nine cells");
+    scenario=Breach|Center;b.update(40100,true);
+    check(!b.intent&&b.breachId==76,"stop on Breach center without clicking");
+    scenario=Chest;b.update(41500,true);
+    check(!b.intent&&b.breachId,"hold activation after starter disappears");
+    scenario=Chest|Enemy;b.update(42500,true);
+    check(b.intent==1&&b.aimId==74,"fight Breach wave");
+    scenario=Chest;b.update(46800,true);
+    check(!b.intent&&b.breachId,"keep local between waves");
+    b.update(51000,true);
+    check(!b.breachId&&b.intent==3,"resume chest after wave inactivity");
+    scenario=Hand;b.update(51200,true);
+    check(b.intent==3&&b.interactKind==InteractChest,"Clasped Hand is a reward chest");
+    scenario=Blue;b.update(51400,true);
+    check(b.intent==3&&b.interactId==79&&b.aimY<440,"blue Supplies wagon body aim");
+    scenario=Rare;b.update(51600,true);
+    check(b.intent==3&&b.interactId==79,"rare Supplies wagon");
+    scenario|=Opened;b.update(51700,true);
+    check(b.intent!=3,"skip opened Supplies");
+    scenario=Box;b.update(51800,true);
+    check(b.intent==3&&b.interactId==78,"strongbox subtype without chest component or path");
+    scenario=Essence;b.update(52000,true);
+    check(b.intent==3&&b.interactKind==InteractEssence,"target Essence monolith");
+    float initialY=b.aimY;
+    b.recordInteractAttempt(77,52000,true);b.update(52600,true);
+    check(b.intent==3&&b.aimY!=initialY,"adjust Essence aim after missed click");
+    for(int i=1;i<6;++i)b.recordInteractAttempt(77,52000+i*650,true);
+    b.update(56000,true);
+    check(b.intent!=3,"stop retrying an unresponsive Essence");
+    check(Logic::isEssenceBuffName("monster_essence_frozen")&&!Logic::isEssenceBuffName("essence_damage"),
+          "distinguish imprisonment from active Essence monster bonuses");
+    h.components.enumerate_buffs=[](uintptr_t,PsdkBuffVisitorFn visit,void* ud){
+        BuffAbi buff{};buff.name_addr=(uintptr_t)((scenario&Imprisoned)?"monster_essence_frozen":"essence_damage");
+        visit(&buff,ud);
+    };
+    scenario=Imprisoned;b.update(57000,true);
+    check(b.intent==3&&b.interactId==81&&b.interactKind==InteractEssence,"highlightable imprisoned rare is clickable");
+    scenario=Released;b.update(57700,true);
+    check(b.intent==1&&b.aimId==81,"fight released Essence rare immediately");
+    h.components.enumerate_buffs=nullptr;
     h.entities.enumerate=enemies;
 }
 
@@ -226,7 +295,7 @@ static void setup(){
     h.enumerate_area_rooms=areaRooms;
     h.entities.enumerate=enemies;
     h.components.read_positioned=[](uintptr_t p,PositionedAbi* out){out->valid=1;out->is_friendly=p==2;return 1;};
-    h.components.read_targetable=[](uintptr_t p,TargetableAbi* out){out->valid=1;out->is_targetable=(p==1);out->is_highlightable=(p==1);return 1;};
+    h.components.read_targetable=[](uintptr_t p,TargetableAbi* out){out->valid=1;out->is_targetable=(p==1);out->is_highlightable=(p==1||p==3);return 1;};
     h.components.read_life=[](uintptr_t,LifeAbi* out){out->valid=1;out->health.valid=1;out->health.current=50;out->health.total=100;return 1;};
     h.render.world_to_screen=[](float x,float y,float,float* sx,float* sy){*sx=x+300;*sy=y+100;return 1;};
     memset(cells,0x11,sizeof(cells));memset(heights,0,sizeof(heights));
@@ -367,7 +436,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"3.0.5"),"DLL metadata 3.0.5");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"3.0.6"),"DLL metadata 3.0.6");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

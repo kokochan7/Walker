@@ -1,4 +1,23 @@
-Walker 3.0.5     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 3.0.6     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 3.0.6
+- With Pick My Loot compatibility enabled, Walker waits up to 10 seconds after
+  a confirmed boss kill for fresh visible drops. It allows up to 8 seconds for
+  pickup and resumes after 1.5 seconds without fresh loot. Pick My Loot keeps
+  control while its cursor signal is active. Run Pick My Loot separately.
+- Walker walks within 4 cells of a recognized Breach starter and stands for
+  2 seconds to activate it. Walker fights nearby waves, waits up to 10 seconds
+  for the first wave, and resumes after 8 seconds of inactivity or 65 seconds
+  total. Combat and hazard avoidance can interrupt activation. Clasped Hands
+  remain clickable reward chests.
+- Walker approaches Essence monoliths, aims at the model, hovers and checks
+  the target again before clicking. It adjusts aim on retries, stops retrying
+  unresponsive objects and fights released rares.
+- Blue and rare Supplies can be recognized by container paths, terrain or
+  minimap names. Strongbox subtypes can be recognized without a chest component.
+  Both use the new hover and retry behavior. Portal and checkpoint guards remain.
+- Tested with simulated encounters and inputs under Wine. Live gameplay
+  and the exact object names used by each seasonal map remain unverified.
 
 What's new in 3.0.5
 - Auto keeps map content first until Walker enters a known boss arena or
@@ -333,7 +352,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.5 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.6 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.
