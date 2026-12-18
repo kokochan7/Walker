@@ -5,6 +5,7 @@ extern "C" __declspec(dllimport) HANDLE CreateFileMappingW(HANDLE,void*,DWORD,DW
 #include "imgui_internal.h"
 #include "Marker.h"
 #include "Hotkeys.h"
+#include "BossRotation.h"
 extern "C" __declspec(dllimport) HANDLE GetStdHandle(DWORD);
 extern "C" __declspec(dllimport) int WriteFile(HANDLE,const void*,DWORD,DWORD*,void*);
 extern "C" __declspec(dllimport) const char* GetCommandLineA();
@@ -135,6 +136,10 @@ static void checkAuto(){
     check(b.intent==1&&b.aimId==74,"close normal enemy before distant boss");
     scenario=Boss|Close|Chest;b.update(1700,true);
     check(b.intent==1&&b.aimId==50,"defend against a close boss");
+    PublishedFrame bossFrame{};
+    fillPublishedFrame(b,bossFrame,2,0,1700);
+    check(bossFrame.aimTier==0&&bossFrame.targetX==b.hits[0].x&&bossFrame.targetY==b.hits[0].y,
+          "publish boss location without projectile lead");
     scenario=Boss;b.navMode=NavBossOnly;b.update(1800,true);
     check(b.intent==1&&b.aimId==50,"Boss Rush retains combat priority");
     b.navMode=NavAuto;memset(b.grid.visited,1,b.grid.vw*b.grid.vh);
@@ -300,6 +305,18 @@ extern "C" void StartChecks(){
     roomsMode=0;b.navMode=NavAuto;b.snap.area_change_counter++;roomRev=3;b.update(1100,true);
     check(b.hasGoal&&b.goalKind==GoalFrontier&&b.intent==2,"frontier exploration fallback when no boss known");
     checkAuto();
+    BossRotation rotation{};
+    bool sequence=true;
+    for(const char* k="ERQQQRQQQR";*k;++k){
+        sequence&=rotation.keyFor(50,'Q')==*k;
+        rotation.sent(50);
+    }
+    check(sequence,"one Vulnerability then repeat one Vines per three Entangles");
+    check(rotation.keyFor(51,'Q')=='E'&&rotation.keyFor(51,'Q')=='E',"new boss waits for successful opener");
+    rotation.sent(51);
+    check(rotation.keyFor(50,'F')=='F'&&rotation.keyFor(51,'F')=='R',"per-boss progress and custom Entangle key");
+    rotation={};
+    check(rotation.keyFor(50,'Q')=='E',"fresh boss opener after area reset");
     for(int y=0;y<120;y++)b.grid.data[y*64+15]=0x10;
     b.grid.buildCoarse();
     check(!b.grid.walk({30,25})&&b.grid.walk({31,25}),"packed grid even and odd cells");
@@ -315,7 +332,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"3.0.3"),"DLL metadata 3.0.3");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"3.0.4"),"DLL metadata 3.0.4");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

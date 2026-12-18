@@ -1,10 +1,11 @@
 #include "Win.h"
 #include "Logic.h"
 #include "Hotkeys.h"
+#include "BossRotation.h"
 #include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="3.0.3";
+static constexpr char version[]="3.0.4";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -520,7 +521,9 @@ struct Walker final : PluginV6 {
         InitializeSRWLock(&lock);
     }
 
-    void clearSecondaryHistory(){
+    BossRotation rotation{};
+    void clearCombatHistory(){
+        rotation={};
         for(int i=0;i<kMaxSecTargets;++i)secondaryCastIds[i]=0;
         secondaryCastHead=0;
     }
@@ -646,7 +649,7 @@ struct Walker final : PluginV6 {
     void postReload(){
         input.releaseAll();
         expPlaceStage=0;expNextActAt=0;expApproachAt=0;
-        clearSecondaryHistory();
+        clearCombatHistory();
         if(workerRunning){
             AcquireSRWLockExclusive(&lock);
             cmd.cfgCopy=cfg;
@@ -849,7 +852,7 @@ struct Walker final : PluginV6 {
         __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
         interactApproachId=0;interactApproachAt=0;interactStartAt=0;
         expPlaceStage=0;expNextActAt=0;expApproachAt=0;
-        clearSecondaryHistory();
+        clearCombatHistory();
         nextCastAt=nextSecondaryAt=retreatStartedAt=nextInteractAt=0;
         holdReason=why;
     }
@@ -903,7 +906,7 @@ struct Walker final : PluginV6 {
         nextCastAt=nextSecondaryAt=retreatStartedAt=0;
         nextInteractAt=interactApproachAt=interactStartAt=0;interactApproachId=0;
         expPlaceStage=0;expNextActAt=0;expApproachAt=0;
-        clearSecondaryHistory();
+        clearCombatHistory();
         __atomic_store_n(&detachedFlag,0,__ATOMIC_RELEASE);
         __atomic_store_n(&areaDirtyFlag,0,__ATOMIC_RELEASE);
         __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
@@ -918,7 +921,7 @@ struct Walker final : PluginV6 {
         postReload();
         syncEntityScanFlags();
         if(cfg.backgroundWorker)startWorker();
-        b.logInfo("Walker 3.0.3 enabled");
+        b.logInfo("Walker 3.0.4 enabled");
     }
 
     void OnDisable()override{
@@ -944,6 +947,15 @@ struct Walker final : PluginV6 {
         if(!dir[0])return;
         cfg.save(dir);
         bind.save(dir);
+    }
+
+    bool rotationKeysValid()const{
+        int primary='A'+cfg.primary;
+        if(primary=='E'||primary=='R')return false;
+        int dodge=cfg.dodgeEnabled?cfg.dodgeKey:0;
+        int interact=cfg.interactEnabled?cfg.interactKey:0;
+        return cfg.inputMode==MoveWasd?bind.validWasd('E','R',dodge,interact)
+                                     :bind.valid('E','R','A'+cfg.move,dodge,interact);
     }
 
     bool validKeys()const{
@@ -1111,6 +1123,14 @@ struct Walker final : PluginV6 {
             changed|=ImGui::Combo("Move only###move",&cfg.move,keys);
         }else{
             ImGui::TextDisabled("Movement keys: W / A / S / D (do not bind skills or hotkeys to W/A/S/D)");
+        }
+        if(ImGui::Checkbox("Boss rotation (Unique / Boss)###bossRotation",&cfg.bossRotation)){
+            rotation={};
+            changed=true;
+        }
+        if(cfg.bossRotation){
+            ImGui::TextDisabled("Vulnerability (E) once, then repeat Thrashing Vines (R) + 3x Entangle (%c).",'A'+cfg.primary);
+            if(!rotationKeysValid())ImGui::TextColored({1,.45f,.35f,1},"Rotation inactive. Free E and R from primary and control bindings.");
         }
         int pSlotUi=cfg.primarySlot+1;
         if(ImGui::Combo("Primary bar slot (cooldown check)###pslot",&pSlotUi,slotItems)){cfg.primarySlot=pSlotUi-1;changed=true;}
@@ -1350,6 +1370,27 @@ struct Walker final : PluginV6 {
         }
     }
 
+    bool handleBossRotation(const SnapshotAbi& snap,U64 now,bool keepWasd){
+        if(!cfg.bossRotation||view.aimTier!=0||!view.aimId||!rotationKeysValid())return false;
+        // Own casting even between pulses so the normal held primary cannot interrupt.
+        input.releaseCast();
+        if(input.pulsedKey||input.pulsedMouseBtn||now<nextCastAt)return true;
+        if(cfg.waitForCast&&view.playerUsingAbility&&now<nextCastAt+250)return true;
+
+        int primary='A'+cfg.primary;
+        int key=rotation.keyFor(view.aimId,primary);
+        int slot=key==primary?cfg.primarySlot:
+                 (cfg.secondary==key-'A'+1?cfg.secondarySlot:-1);
+        if(!view.isSkillSlotReady(slot))return true;
+        float x=key==primary?view.aimX:view.targetX;
+        float y=key==primary?view.aimY:view.targetY;
+        if(input.castSkill(snap,x,y,key,cfg.castHoldMs,now,keepWasd)){
+            rotation.sent(view.aimId);
+            nextCastAt=now+(U64)cfg.delay;
+        }
+        return true;
+    }
+
     int chooseCastKey(U64 now,bool& isSecondaryOut){
         isSecondaryOut=false;
         bool pReady=view.isSkillSlotReady(cfg.primarySlot);
@@ -1376,7 +1417,7 @@ struct Walker final : PluginV6 {
             __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
             postReset();
             expPlaceStage=0;expNextActAt=0;expApproachAt=0;
-            clearSecondaryHistory();
+            clearCombatHistory();
             holdReason="Game detached";
             return;
         }
@@ -1396,7 +1437,7 @@ struct Walker final : PluginV6 {
         if(areaChanged){
             input.releaseAll();
             expPlaceStage=0;expNextActAt=0;expApproachAt=0;
-            clearSecondaryHistory();
+            clearCombatHistory();
             progressAt=0;
             interactApproachId=0;interactApproachAt=0;interactStartAt=0;
         }
@@ -1601,6 +1642,7 @@ struct Walker final : PluginV6 {
                     input.releaseWasd();
                 }
 
+                if(handleBossRotation(liveSnap,now,true))return;
                 if(cfg.continuousCast){
                     if(input.pulsedKey)return;
                     if(canCastSecondaryOnTarget(now)){
@@ -1647,6 +1689,7 @@ struct Walker final : PluginV6 {
                 return;
             }
             input.releaseMove();
+            if(handleBossRotation(liveSnap,now,false))return;
             if(now>=nextCastAt&&!(cfg.waitForCast&&view.playerUsingAbility&&now<nextCastAt+250)){
                 bool isSec=false;
                 int castKey=chooseCastKey(now,isSec);

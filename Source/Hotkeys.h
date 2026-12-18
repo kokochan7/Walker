@@ -140,6 +140,7 @@ struct WalkerConfig {
     bool toggleMode=true;     // true=Toggle to run (default), false=Hold to run
     int primary=16;           // 'Q' (0..25 => A..Z)
     int secondary=0;          // 0=Off, 1..26 => A..Z
+    bool bossRotation=true;
     bool secondaryRareBossOnly=true; // cast secondary (e.g. Thrashing Vines) only once on Rare / Unique / Boss
     int move=19;              // 'T' (used in Click to Move mode)
     int primarySlot=-1;       // -1=Auto/Unlinked, 0..15 => SkillBarSlot
@@ -232,6 +233,7 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"ToggleMode",toggleMode?1:0);
         ok&=Hotkeys::writeInt(file,L"Primary",primary);
         ok&=Hotkeys::writeInt(file,L"Secondary",secondary);
+        ok&=Hotkeys::writeInt(file,L"BossRotation",bossRotation?1:0);
         ok&=Hotkeys::writeInt(file,L"SecondaryRareBossOnly",secondaryRareBossOnly?1:0);
         ok&=Hotkeys::writeInt(file,L"Move",move);
         ok&=Hotkeys::writeInt(file,L"PrimarySlot",primarySlot);
@@ -291,6 +293,7 @@ struct WalkerConfig {
         toggleMode        =GetPrivateProfileIntW(L"Walker",L"ToggleMode",toggleMode?1:0,file)!=0;
         primary           =(int)GetPrivateProfileIntW(L"Walker",L"Primary",primary,file);
         secondary         =(int)GetPrivateProfileIntW(L"Walker",L"Secondary",secondary,file);
+        bossRotation=GetPrivateProfileIntW(L"Walker",L"BossRotation",bossRotation?1:0,file)!=0;
         secondaryRareBossOnly=GetPrivateProfileIntW(L"Walker",L"SecondaryRareBossOnly",secondaryRareBossOnly?1:0,file)!=0;
         move              =(int)GetPrivateProfileIntW(L"Walker",L"Move",move,file);
         primarySlot       =(int)GetPrivateProfileIntW(L"Walker",L"PrimarySlot",primarySlot,file);

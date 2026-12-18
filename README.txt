@@ -1,4 +1,17 @@
-Walker 3.0.3     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 3.0.4     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 3.0.4
+- Combat & Skills now includes Boss rotation (Unique / Boss), enabled by default.
+  Bind Vulnerability to E, Thrashing Vines to R, and Entangle to your Primary
+  spell key (default Q). Leave E and R free of movement and control bindings.
+- When Walker engages a Unique or Boss in combat range, it casts Vulnerability
+  at the target's feet once, then repeats R, Q, Q, Q using your Primary key for Q.
+  This overrides continuous casting and the normal second spell on those targets
+  in both WASD and Click to Move. Other enemies use your usual combat settings.
+- Each step uses the cast interval and advances on successful input. The game
+  may reject a cast. Adjust the interval and linked cooldown slots as needed.
+  Walker remembers the last 16 bosses across loot pauses and target switches.
+  Changing areas, disarming, reloading or toggling the rotation clears progress.
 
 What's new in 3.0.3
 - Auto prioritizes enabled map encounters, chests, monster packs and unexplored
@@ -308,7 +321,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.3 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.4 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

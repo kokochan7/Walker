@@ -470,6 +470,7 @@ struct Logic {
     int radius=65,look=24;
     const char* status="Idle";
     float aimX=0,aimY=0;
+    float targetX=0,targetY=0; // monster position before projectile lead
     Cell aimCell{};
     float playerScreenX=0,playerScreenY=0;
     bool hasPlayerScreen=false;
@@ -1718,6 +1719,7 @@ struct Logic {
 
             if(t.d<=immSq||(t.tier==0&&navMode!=NavAuto))hasImmediateEnemy=true;
             if(!picked){
+                targetX=t.x;targetY=t.y;
                 aimX=t.x;aimY=t.y;aimCell=t.p;aimId=t.id;stickyId=t.id;
                 aimRarity=t.rarity;aimTier=t.tier;aimHpPool=t.hpPool;
                 chosen=t;
@@ -2868,6 +2870,7 @@ struct PublishedFrame {
     int goalKind=GoalNone;
     int intent=0;
     float aimX=0,aimY=0;
+    float targetX=0,targetY=0; // monster position before projectile lead
     unsigned aimId=0;
     int aimRarity=0,aimTier=3;
     bool hasPlayerScreen=false;
@@ -2991,6 +2994,7 @@ static inline void fillPublishedFrame(const Logic& b,PublishedFrame& out,uint64_
     out.goalKind=b.goalKind;
     out.intent=b.intent;
     out.aimX=b.aimX;out.aimY=b.aimY;
+    out.targetX=b.targetX;out.targetY=b.targetY;
     out.aimId=b.aimId;
     out.aimRarity=b.aimRarity;out.aimTier=b.aimTier;
     out.hasPlayerScreen=b.hasPlayerScreen;

@@ -446,3 +446,83 @@ PASS inactive foreground layer left alone
 PASS no growth of full foreground buffers
 PASS bounded marker uses only existing capacity
 PASS native shutdown
+
+=== Walker 3.0.4 Windows x64 checks under Wine ===
+PASS no picker installed leaves input available
+PASS create isolated pickup channel
+PASS reject a foreign channel
+PASS ignore invalid far-future deadline
+PASS honor cursor ownership without writing to picker
+PASS bridge picker retry and cursor restore
+PASS renew ownership beyond original loot timeout
+PASS expired picker deadline resumes input
+PASS config path supplied
+PASS require isolated hotkey test folder
+PASS read all 86 enabled boss definitions
+PASS wildcard target
+PASS area-specific rule
+PASS map matching, native walkable+height grids and handle release
+PASS walk toward boss
+PASS grid conversion fallback
+PASS prioritize closest eligible enemy
+PASS skip allies, hidden, sleeping and dead
+PASS pause guard
+PASS death guard
+PASS endgame-only campaign guard
+PASS multiple boss tiles pick nearest candidate instead of freezing
+PASS ignore boss checkpoint and keep tile route
+PASS navigate past checkpoint toward unvisited boss tile
+PASS boss checkpoint alone cannot create a destination
+PASS checkpoint protected on arrival
+PASS town portal and destination label protected
+PASS hideout guard published with clear space outside
+PASS suppress even shifted labels near travel objects
+PASS missing scan does not re-enable clicks
+PASS skip overlapping chest and select clear alternative
+PASS movement clears overlapping guards without reversing
+PASS unnamed area transition protected
+PASS unknown rare minimap object is not a supply chest
+PASS travel terrain overrides apparent chest
+PASS real chest deferred while close to portal
+PASS avoid approaching a chest beside a travel object
+PASS real chest eligible after leaving portal
+PASS checkpoint icon overrides chest path
+PASS start retreat inside spacing threshold
+PASS keep retreat steady across threshold jitter
+PASS end retreat after safe clearance
+PASS AreaGraph boss room navigation
+PASS frontier exploration fallback when no boss known
+PASS Auto explores away from distant boss
+PASS dense pack before boss
+PASS chest before boss
+PASS Ritual before boss
+PASS close normal enemy before distant boss
+PASS defend against a close boss
+PASS publish boss location without projectile lead
+PASS Boss Rush retains combat priority
+PASS engage visible boss after clearing map
+PASS route to boss after exploration
+PASS standby does not spend pickup window
+PASS fallback preserves immediate defense
+PASS loot before shrine after combat
+PASS resume shrine after pickup
+PASS hidden item does not pause
+PASS newly visible loot gets a bounded window
+PASS ignored item does not stall Walker
+PASS disabled loot yield leaves shrine handling active
+PASS prefer unexplored content outside known boss room
+PASS return to known boss room after other frontiers
+PASS one Vulnerability then repeat one Vines per three Entangles
+PASS new boss waits for successful opener
+PASS per-boss progress and custom Entangle key
+PASS fresh boss opener after area reset
+PASS packed grid even and odd cells
+PASS A* detour and clear next waypoint
+PASS blocked destination
+PASS Hotkeys::label writes Mouse 4 into caller buffer
+PASS DLL metadata 3.0.4
+PASS native factory and virtual dispatch
+PASS inactive foreground layer left alone
+PASS no growth of full foreground buffers
+PASS bounded marker uses only existing capacity
+PASS native shutdown
