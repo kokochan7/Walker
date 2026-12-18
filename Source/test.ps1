@@ -12,3 +12,9 @@ Copy-Item -LiteralPath "$root\Plugins\AltRadar\config\targets\endgame.json" -Des
 .\Checks.exe "--folder=$plugin"
 if($LASTEXITCODE){throw "Checks failed $LASTEXITCODE"}
 
+& $cc @flags -c InputChecks.cpp -o inputchecks.obj
+if($LASTEXITCODE){throw "Compile input checks failed"}
+& $lld -flavor link /subsystem:console /entry:InputChecks /nodefaultlib /opt:ref /out:InputChecks.exe inputchecks.obj obj\imgui_draw.obj @linkInputs
+if($LASTEXITCODE){throw "Link input checks failed"}
+.\InputChecks.exe
+if($LASTEXITCODE){throw "Input check failed $LASTEXITCODE"}

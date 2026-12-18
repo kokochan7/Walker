@@ -5,7 +5,7 @@
 #include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="3.0.6";
+static constexpr char version[]="4.0.0";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -444,18 +444,19 @@ struct WorkerCommands {
     U64 ackDodgeAt=0;
     bool needExtendLoot=false;
     U64 extendLootAt=0;
-    int expAdvanceCount=0;
-    bool needExpDetonated=false;
+    int expInput=0;
+    U64 expInputAt=0;
+    U64 expZone=0;
     InteractCmd intCmds[kMaxIntCmd]={};
     int nIntCmd=0;
 
     bool any()const{
         return configDirty||needReload||needReset||needRecoverStall||needAckDodge||
-               needExtendLoot||expAdvanceCount>0||needExpDetonated||nIntCmd>0;
+               needExtendLoot||expInput!=0||nIntCmd>0;
     }
     void clear(){
-        configDirty=needReload=needReset=needRecoverStall=needAckDodge=needExtendLoot=needExpDetonated=false;
-        expAdvanceCount=0;nIntCmd=0;
+        configDirty=needReload=needReset=needRecoverStall=needAckDodge=needExtendLoot=false;
+        expInput=0;nIntCmd=0;
     }
 };
 
@@ -526,8 +527,20 @@ struct Walker final : PluginV6 {
     }
 
     BossRotation rotation{};
+    unsigned pendingBoss=0;
+    U64 pendingCastAt=0;
+    int pendingSlot=-1,pendingCooldowns=0;
+    void checkBossCast(U64 now){
+        if(!pendingBoss||view.scannedAt<=pendingCastAt)return;
+        if((view.lastAbilityStart>pendingCastAt&&view.lastAbilityStart<=pendingCastAt+750)||
+           (pendingSlot>=0&&view.scannedAt<=pendingCastAt+750&&
+            view.barSlots[pendingSlot].activeCooldowns>pendingCooldowns)){
+            rotation.sent(pendingBoss);
+        }else if(now<pendingCastAt+750)return;
+        pendingBoss=0;
+    }
     void clearCombatHistory(){
-        rotation={};
+        rotation={};pendingBoss=0;
         for(int i=0;i<kMaxSecTargets;++i)secondaryCastIds[i]=0;
         secondaryCastHead=0;
     }
@@ -621,8 +634,7 @@ struct Walker final : PluginV6 {
         if(c.needAckDodge)b.acknowledgeDodge(c.ackDodgeAt);
         if(c.needExtendLoot)b.extendLootWindow(c.extendLootAt);
         if(c.needRecoverStall)b.recoverFromStall();
-        if(c.expAdvanceCount>0)b.expPlanPlaced+=c.expAdvanceCount;
-        if(c.needExpDetonated)b.expDetonated=true;
+        if(c.expInput&&c.expZone==b.zone)b.expeditionInput(c.expInput,c.expInputAt);
         for(int i=0;i<c.nIntCmd;++i){
             const auto& ic=c.intCmds[i];
             if(ic.kind==1)b.recordInteractAttempt(ic.id,ic.atMs,ic.highVal);
@@ -723,28 +735,16 @@ struct Walker final : PluginV6 {
         b.ignoreInteract(id,now,durMs);
     }
 
-    void postExpAdvance(){
+    void postExpInput(int action,U64 now){
         if(workerRunning){
             AcquireSRWLockExclusive(&lock);
-            cmd.expAdvanceCount++;
+            cmd.expInput=action;cmd.expInputAt=now;cmd.expZone=view.snap.area_change_counter;
             sentExpCmdSeq=++cmd.seq;
             ReleaseSRWLockExclusive(&lock);
             if(wakeEvent)SetEvent(wakeEvent);
             return;
         }
-        b.expPlanPlaced++;
-    }
-
-    void postExpDetonated(){
-        if(workerRunning){
-            AcquireSRWLockExclusive(&lock);
-            cmd.needExpDetonated=true;
-            sentExpCmdSeq=++cmd.seq;
-            ReleaseSRWLockExclusive(&lock);
-            if(wakeEvent)SetEvent(wakeEvent);
-            return;
-        }
-        b.expDetonated=true;
+        b.expeditionInput(action,now);
     }
 
     void postRecoverStall(){
@@ -926,7 +926,7 @@ struct Walker final : PluginV6 {
         postReload();
         syncEntityScanFlags();
         if(cfg.backgroundWorker)startWorker();
-        b.logInfo("Walker 3.0.6 enabled");
+        b.logInfo("Walker 4.0.0 enabled");
     }
 
     void OnDisable()override{
@@ -1129,8 +1129,8 @@ struct Walker final : PluginV6 {
         }else{
             ImGui::TextDisabled("Movement keys: W / A / S / D (do not bind skills or hotkeys to W/A/S/D)");
         }
-        if(ImGui::Checkbox("Boss rotation (Unique / Boss)###bossRotation",&cfg.bossRotation)){
-            rotation={};
+        if(ImGui::Checkbox("Boss rotation (recognized bosses)###bossRotation",&cfg.bossRotation)){
+            rotation={};pendingBoss=0;
             changed=true;
         }
         if(cfg.bossRotation){
@@ -1292,7 +1292,7 @@ struct Walker final : PluginV6 {
         if(ImGui::CollapsingHeader("Diagnostics & SDK Telemetry###diag")){
             beginCard("##walkerDiag");
             char castCh=input.heldCastKey?(char)input.heldCastKey:'-';
-            const char* tierTxt=(uiFrame.aimTier==0)?"Unique":(uiFrame.aimTier==1)?"Rare":(uiFrame.aimTier==2)?"Magic":"Normal";
+            const char* tierTxt=(uiFrame.aimTier==0)?"Boss":(uiFrame.aimTier==1)?"Rare / Unique":(uiFrame.aimTier==2)?"Magic":"Normal";
             ImGui::Text("Mode: %s / %s  WASD=[%s]  heldCast=[%c]  sent=%u  dodges=%u  interacts=%u  stalls=%u",
                 cfg.toggleMode?"Toggle":"Hold",
                 cfg.inputMode==MoveWasd?"WASD":"Click-to-Move",
@@ -1379,18 +1379,31 @@ struct Walker final : PluginV6 {
         if(!cfg.bossRotation||view.aimTier!=0||!view.aimId||!rotationKeysValid())return false;
         // Own casting even between pulses so the normal held primary cannot interrupt.
         input.releaseCast();
-        if(input.pulsedKey||input.pulsedMouseBtn||now<nextCastAt)return true;
+        if(pendingBoss||input.pulsedKey||input.pulsedMouseBtn||now<nextCastAt)return true;
+        if(view.actionValid&&view.playerUsingAbility)return true;
         if(cfg.waitForCast&&view.playerUsingAbility&&now<nextCastAt+250)return true;
 
         int primary='A'+cfg.primary;
         int key=rotation.keyFor(view.aimId,primary);
         int slot=key==primary?cfg.primarySlot:
                  (cfg.secondary==key-'A'+1?cfg.secondarySlot:-1);
+        if(slot<0){
+            for(int i=0;i<16;i++){
+                const auto& bar=view.barSlots[i];
+                if(!bar.valid)continue;
+                if((key=='E'&&containsCI(bar.name,"vulnerability"))||
+                   (key=='R'&&containsCI(bar.name,"thrashing")&&containsCI(bar.name,"vine"))||
+                   (key==primary&&containsCI(bar.name,"entangle"))){slot=i;break;}
+            }
+        }
         if(!view.isSkillSlotReady(slot))return true;
         float x=key==primary?view.aimX:view.targetX;
         float y=key==primary?view.aimY:view.targetY;
         if(input.castSkill(snap,x,y,key,cfg.castHoldMs,now,keepWasd)){
-            rotation.sent(view.aimId);
+            if(view.actionValid||(slot>=0&&view.barSlots[slot].valid&&view.barSlots[slot].cooldownMs>0)){
+                pendingBoss=view.aimId;pendingSlot=slot;pendingCastAt=now;
+                pendingCooldowns=slot>=0?view.barSlots[slot].activeCooldowns:0;
+            }else rotation.sent(view.aimId); // older hosts without ActorAction
             nextCastAt=now+(U64)cfg.delay;
         }
         return true;
@@ -1441,6 +1454,7 @@ struct Walker final : PluginV6 {
         bool areaChanged=areaFlag||(lastAreaCounter!=0&&liveSnap.area_change_counter!=lastAreaCounter);
         if(areaChanged){
             input.releaseAll();
+            hoverId=clickTarget=0;
             expPlaceStage=0;expNextActAt=0;expApproachAt=0;
             clearCombatHistory();
             progressAt=0;
@@ -1556,6 +1570,12 @@ struct Walker final : PluginV6 {
             input.releaseAll();
         }
 
+        if(wantRun&&view.active()&&(!view.scannedAt||now>view.scannedAt+250)){
+            pauseTick("Waiting for fresh scan");
+            return;
+        }
+        checkBossCast(now);
+        if(pendingBoss&&view.intent==1&&view.aimId!=pendingBoss)pendingBoss=0;
         // Sample on the input thread, including between worker scans. This
         // must precede dodge, casts, mouse handling and every movement path.
         if(wantRun&&(pickerBusy||(cfg.lootYieldEnabled&&lootCursor.shouldYield(GetTickCount64())))){
@@ -1623,10 +1643,11 @@ struct Walker final : PluginV6 {
         }
 
         // --- Safety Guard: Reactive Dodge Roll to avoid incoming damage / Ground Effects ---
-        if(cfg.dodgeEnabled&&view.shouldDodge&&now>=nextDodgeAt){
+        if(cfg.navMode!=NavCombatOnly&&cfg.dodgeEnabled&&view.shouldDodge&&now>=nextDodgeAt){
             float escX=view.hasKiteAim?view.kiteAimX:(2.f*ox-view.aimX);
             float escY=view.hasKiteAim?view.kiteAimY:(2.f*oy-view.aimY);
             if(input.dodgeRoll(liveSnap,cfg.inputMode,ox,oy,escX,escY,cfg.dodgeKey,now)){
+                pendingBoss=0; // dodge can interrupt a cast and also starts an ability
                 nextDodgeAt=now+(U64)cfg.dodgeCooldownMs;
                 lastDodgeAt=now;
                 ++dodgeCount;
@@ -1640,8 +1661,9 @@ struct Walker final : PluginV6 {
             progressAt=0;
             interactApproachId=0;interactApproachAt=0;interactStartAt=0;
             expPlaceStage=0;expApproachAt=0;
-            bool shouldEvadeOrKite=(view.inHazard||view.needKite||view.combatStrafe)&&view.hasKiteAim;
+            bool shouldEvadeOrKite=cfg.navMode!=NavCombatOnly&&(view.inHazard||view.needKite||view.combatStrafe)&&view.hasKiteAim;
 
+            if(cfg.navMode==NavCombatOnly)input.releaseMove();
             if(cfg.inputMode==MoveWasd){
                 if(shouldEvadeOrKite){
                     input.walkWasd(ox,oy,view.kiteAimX,view.kiteAimY,now,true,view.inHazard);
@@ -1691,7 +1713,7 @@ struct Walker final : PluginV6 {
             // between casts. Cap it so pursuing enemies cannot starve casting.
             input.releaseCast();
             if(view.needKite&&view.hasKiteAim&&!retreatStartedAt)retreatStartedAt=now;
-            if(view.hasKiteAim&&(view.inHazard||(view.needKite&&now-retreatStartedAt<750))){
+            if(cfg.navMode!=NavCombatOnly&&view.hasKiteAim&&(view.inHazard||(view.needKite&&now-retreatStartedAt<750))){
                 input.walkTo(view.guards,liveSnap,ox,oy,view.kiteAimX,view.kiteAimY,'A'+cfg.move,now);
                 return;
             }
@@ -1716,10 +1738,12 @@ struct Walker final : PluginV6 {
         // Left combat: release continuously held cast key immediately!
         input.releaseCast();
 
+        if(cfg.navMode==NavCombatOnly){input.releaseMove();return;}
+
         // Never dispatch object inputs from an old scan after a toggle,
         // camera movement, or a stalled worker. Wait for a fresh decision.
         if((view.intent==3||view.intent==5)&&
-           (view.guards.suppressed||view.scannedAt<runStartedAt||now>view.scannedAt+100||
+           ((view.guards.suppressed&&!(view.intent==3&&view.guardedChest))||view.scannedAt<runStartedAt||now>view.scannedAt+100||
             liveSnap.screen_width!=view.snap.screen_width||liveSnap.screen_height!=view.snap.screen_height||
             fabsf(liveSnap.player.grid_x-view.player.x)>4.f||fabsf(liveSnap.player.grid_y-view.player.y)>4.f)){
             hoverId=0;
@@ -1730,6 +1754,10 @@ struct Walker final : PluginV6 {
 
         // --- Priority 3a: World Interactables & Endgame Mechanics ---
         if(view.intent==3){
+            // A guarded chest must be in reach and independently confirmed after hover.
+            ClickGuards clickGuards=view.guards;
+            if(view.guardedChest&&view.interactKind==InteractChest&&view.targetKnown&&
+               !view.guards.unmapped&&view.interactDistSq<=8*8)clickGuards.suppressed=false;
             progressAt=0;
             expPlaceStage=0;expApproachAt=0;
 
@@ -1767,7 +1795,7 @@ struct Walker final : PluginV6 {
                             // Give the game time to highlight the object, then require a fresh scan.
                             if(!hoverId||fabsf(hoverX-view.aimX)>6.f||fabsf(hoverY-view.aimY)>6.f){
                                 hoverId=0;
-                                if(view.guards.blocksInteraction(view.aimX,view.aimY))return;
+                                if(clickGuards.blocksInteraction(view.aimX,view.aimY))return;
                                 RGInput mv{};
                                 long dx=0,dy=0;
                                 if(!InputDriver::toVirtualScreen(liveSnap,view.aimX,view.aimY,dx,dy))return;
@@ -1778,10 +1806,18 @@ struct Walker final : PluginV6 {
                                 hoverX=view.aimX;hoverY=view.aimY;
                                 return;
                             }
-                            if(now<hoverAt+85||view.scannedAt<=hoverAt)return;
+                            if(now<hoverAt+85||view.scannedAt<hoverAt+50)return;
+                            if(!view.targetKnown||!view.targeted){
+                                if(now<hoverAt+200)return;
+                                // Probe another height without sending an unconfirmed click.
+                                postInteractAttempt(view.interactId,now,view.interactHighValue);
+                                hoverId=0;nextInteractAt=now+100;
+                                return;
+                            }
                             hoverId=0;
                         }
-                        if(input.interactAt(view.guards,liveSnap,view.aimX,view.aimY,cfg.interactKey,high(precise?65:25,cfg.castHoldMs),now)){
+                        // Keep the click at the verified hover, even if the model drifted slightly.
+                        if(input.interactAt(clickGuards,liveSnap,precise?hoverX:view.aimX,precise?hoverY:view.aimY,cfg.interactKey,high(precise?65:25,cfg.castHoldMs),now)){
                             postInteractAttempt(view.interactId,now,view.interactHighValue);
                             nextInteractAt=now+(view.interactKind==InteractEssence?550:400);
                             ++interactCount;
@@ -1794,6 +1830,7 @@ struct Walker final : PluginV6 {
             }
 
             hoverId=clickTarget=0;
+            if(view.guardedChest){input.releaseMove();return;}
             // Progress-aware approach toward walkable edge / A* route waypoint:
             if(interactApproachId!=view.interactId){
                 interactApproachId=view.interactId;
@@ -1842,7 +1879,7 @@ struct Walker final : PluginV6 {
                     if(!expApproachAt||dist(expAnchor,view.player)>6*6){expAnchor=view.player;expApproachAt=now;}
                     else if(now-expApproachAt>=3000){
                         input.releaseMove();
-                        postExpAdvance();
+                        postExpInput(-1,now);
                         expApproachAt=0;
                         return;
                     }
@@ -1863,7 +1900,7 @@ struct Walker final : PluginV6 {
                     }
                 }else{
                     if(input.interactAt(view.guards,liveSnap,view.aimX,view.aimY,0,high(25,cfg.castHoldMs),now)){
-                        postExpAdvance();
+                        postExpInput(1,now);
                         ++interactCount;
                         expPlaceStage=0;
                         expNextActAt=now+350;
@@ -1877,7 +1914,7 @@ struct Walker final : PluginV6 {
                     if(!expApproachAt||dist(expAnchor,view.player)>6*6){expAnchor=view.player;expApproachAt=now;}
                     else if(now-expApproachAt>=3000){
                         input.releaseMove();
-                        postExpDetonated();
+                        postExpInput(-1,now);
                         expApproachAt=0;
                         return;
                     }
@@ -1892,7 +1929,7 @@ struct Walker final : PluginV6 {
                 input.releaseMove();
                 if(now<expNextActAt||input.pulsedKey||input.pulsedMouseBtn)return;
                 if(input.interactAt(view.guards,liveSnap,view.aimX,view.aimY,cfg.interactKey,high(25,cfg.castHoldMs),now)){
-                    postExpDetonated();
+                    postExpInput(2,now);
                     ++interactCount;
                     expNextActAt=now+500;
                 }

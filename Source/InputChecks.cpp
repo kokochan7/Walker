@@ -1,0 +1,92 @@
+// Exercise the real dispatch loop against a synthetic worker frame. No OS input.
+#include "Win.h"
+static int presses,clicks,steers;
+static unsigned captureBatch(unsigned count,RGInput* batch,int){
+    for(unsigned i=0;i<count;i++){
+        auto& v=batch[i];
+        if(v.type){if(!(v.k.flags&2))++presses;}
+        else if(v.m.flags&2)++clicks;
+        else if(v.m.flags&1)++steers;
+    }
+    return count;
+}
+static U64 clockMs=1000;
+#define SendInput captureBatch
+#define GetClientRect(hwnd,ptr) ((ptr)->r=1920,(ptr)->b=1080,1)
+#define ClientToScreen(hwnd,ptr) 1
+#define GetSystemMetrics(k) ((k)==78?1920:(k)==79?1080:0)
+#define MapVirtualKeyW(k,m) (k)
+#define GetTickCount64() clockMs
+#define GetForegroundWindow() ((HWND)1)
+#define GetAsyncKeyState(k) 0
+#include "Walker.cpp"
+
+extern "C" void InputChecks(){
+    Initialize();
+    HostAbi host{};
+    host.game.get_snapshot=[](SnapshotAbi* s){
+        s->screen_width=1920;s->screen_height=1080;
+        s->vitals.current_hp=100;s->game_window=(HWND)1;s->process_id=123;
+    };
+    host.game.is_menu_visible=[](){return 0;};
+    auto* w=static_cast<Walker*>(CreatePlugin());
+    w->b.h=&host;
+    w->live=w->armed=w->workerRunning=w->toggledOn=true;
+    w->cfg.lootYieldEnabled=false;
+    auto& f=w->sharedFrame;
+    f.seq=1;f.activeFlag=true;f.intent=2;f.aimX=1400;f.aimY=500;
+    f.hasPlayerScreen=true;f.playerScreenX=960;f.playerScreenY=500;
+    SnapshotAbi live{};
+    host.game.get_snapshot(&f.snap);
+    auto tick=[&](U64 t){clockMs=t;f.updatedAt=f.scannedAt=t;w->tick(t,live);};
+
+    tick(1000);
+    if(!w->input.heldWasdMask)ExitProcess(1);
+    clockMs=1300;w->tick(clockMs,live);
+    if(w->input.heldWasdMask||w->runningNow)ExitProcess(2);
+    w->cfg.navMode=NavCombatOnly;
+    f.shouldDodge=true;tick(1400);
+    if(w->input.heldWasdMask||presses!=1)ExitProcess(3);
+    w->cfg.navMode=NavAuto;f.shouldDodge=false;
+
+    f.intent=3;f.interactKind=InteractChest;f.interactId=79;
+    f.interactDistSq=49;f.interactHasDirectScreen=f.interactHighValue=true;
+    f.targetKnown=true;f.guardedChest=f.guards.suppressed=true;
+    tick(1500);tick(1600);tick(1710);
+    if(!steers||clicks)ExitProcess(4);
+    f.targeted=true;tick(1900);tick(2000);
+    if(clicks!=1)ExitProcess(5);
+    f.guards.count=1;f.guards.marks[0]={1400,500};
+    tick(2600);tick(2700);
+    if(clicks!=1)ExitProcess(6);
+    f.guards={};f.guardedChest=false;
+    f.interactKind=InteractEssence;f.interactId=77;
+    tick(2800);f.interactId=78;tick(2900);
+    if(clicks!=1)ExitProcess(7);
+    tick(3000);
+    if(clicks!=2)ExitProcess(8);
+
+    // No cast signal means repeat the opener. A new action advances once.
+    f.intent=1;f.aimTier=0;f.aimId=50;f.targetX=1200;f.targetY=470;
+    f.actionValid=true;
+    tick(3500);
+    if(w->input.pulsedKey!='E')ExitProcess(9);
+    tick(3900);
+    if(w->input.pulsedKey)ExitProcess(10);
+    tick(4300);
+    if(w->input.pulsedKey!='E')ExitProcess(11);
+    f.lastAbilityStart=4340;f.playerUsingAbility=true;tick(4400);
+    f.playerUsingAbility=false;tick(4700);
+    if(w->input.pulsedKey!='R')ExitProcess(12);
+    clockMs=5300;w->tick(clockMs,live);
+    if(w->input.pulsedKey||w->runningNow)ExitProcess(13);
+
+    f.intent=5;f.expAction=2;f.expTargetDistSq=60*60;
+    tick(5500);tick(8600);
+    if(w->cmd.expInput!=-1||clicks!=2)ExitProcess(14);
+    f.intent=3;f.interactKind=InteractEssence;f.targetKnown=false;f.targeted=false;
+    tick(9000);tick(9100);tick(9250);
+    if(clicks!=2)ExitProcess(15);
+    w->workerRunning=false;
+    DestroyPlugin(w);ExitProcess(0);
+}

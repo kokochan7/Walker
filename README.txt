@@ -1,4 +1,26 @@
-Walker 3.0.6     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 4.0.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 4.0.0
+- Walker verifies the hovered target before clicking Essence, Supplies, Strongboxes
+  and other chests. Missing target data causes a retry or skip. Near travel objects,
+  only verified chests within 8 cells and clear of protected labels are eligible.
+- Auto recognizes bosses from SDK subtypes, boss paths and arena locations.
+  Ordinary Unique enemies use normal combat. Pick My Loot gets more time when
+  new boss drops arrive or pickup progresses. Unchanged items still time out.
+- Boss rotation checks ability starts or skill cooldowns and retries an unconfirmed
+  cast after 750 ms. When neither signal is available it uses timed keypresses.
+- Walker looks for the Breach starter to disappear or Breach monsters to appear.
+  It retries interrupted approaches. Only nearby Breach monsters extend wave time.
+- Expedition checks for a new explosive near the intended cell and a sustained
+  change in detonator targetability. A stalled approach no longer counts as success.
+- Combat Assist Only blocks movement, dodging and object interactions. Walker
+  releases input when an active scan is over 250 ms old. Blocked routes can replan
+  from a different position or skip the failed destination.
+- Pack scoring runs only for navigation. Walker reuses unchanged interaction
+  routes and throttles distant Essence checks. No live performance benchmark.
+- Tested with simulated encounters and input under Wine. Live gameplay is untested.
+  SDK signals are indirect. Missing object names or components can prevent
+  activation, targeting or verification. Start Pick My Loot separately.
 
 What's new in 3.0.6
 - With Pick My Loot compatibility enabled, Walker waits up to 10 seconds after
@@ -352,7 +374,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.6 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 4.0.0 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

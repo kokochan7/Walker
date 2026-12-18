@@ -100,14 +100,17 @@ static void checkLootCursor(){
     UnmapViewOfFile(data);CloseHandle(map);
 }
 
-enum Scenario { Boss=1, Close=2, Pack=4, Chest=8, Shrine=16, Loot=32, Enemy=64, Hidden=128, Ritual=256, DeadBoss=512, Phased=1024, NewPhase=2048, Breach=4096, Center=8192, Essence=16384, Blue=32768, Rare=65536, Box=131072, Opened=262144, Hand=524288, Imprisoned=1048576, Released=2097152 };
+enum Scenario { Boss=1, Close=2, Pack=4, Chest=8, Shrine=16, Loot=32, Enemy=64, Hidden=128, Ritual=256, DeadBoss=512, Phased=1024, NewPhase=2048, Breach=4096, Center=8192, Essence=16384, Blue=32768, Rare=65536, Box=131072, Opened=262144, Hand=524288, Imprisoned=1048576, Released=2097152,
+    OtherUnique=4194304, Wave=8388608, ExtraDrop=16777216, Charge=33554432, Detonator=67108864 };
 static int scenario=0;
 static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
     auto emit=[&](int type,unsigned id,int x,int rarity,const char* path=nullptr){
         ComponentAddressesAbi c{};c.positioned=c.targetable=c.life=1;
         EntityInfoAbi e{};e.is_valid=1;e.entity_type=type;e.id=id;e.rarity=rarity;
         e.hp_current=e.hp_max=100;e.grid_x=x;e.world_x=x*10;e.grid_y=34;e.world_y=340;
+        if(id==50)e.entity_subtype=PSDK_ENTITY_SUBTYPE_PINNACLE_BOSS;
         if(id==76)c.targetable=0;
+        if(id==86&&(scenario&Opened))c.targetable=2;
         if(id==81){c.buffs=1;if(scenario&Imprisoned)c.targetable=3;}
         if(id==78)e.entity_subtype=PSDK_ENTITY_SUBTYPE_LARGE_STRONGBOX;
         if(id==79)e.is_chest_opened=(scenario&Opened)!=0;
@@ -119,6 +122,11 @@ static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
         if(type==PSDK_ENTITY_TYPE_ITEM&&(scenario&Hidden))c.targetable=2;
         visit(&e,&c,ud);
     };
+    if(scenario&OtherUnique)emit(PSDK_ENTITY_TYPE_MONSTER,82,24,3,"Metadata/Monsters/OtherUnique");
+    if(scenario&Wave)emit(PSDK_ENTITY_TYPE_MONSTER,83,24,0,"Metadata/Monsters/Breach/Warrior");
+    if(scenario&ExtraDrop)emit(PSDK_ENTITY_TYPE_ITEM,84,21,0);
+    if(scenario&Charge)emit(PSDK_ENTITY_TYPE_RENDERABLE,85,21,0,"Metadata/Expedition/PlacedExplosive");
+    if(scenario&Detonator)emit(PSDK_ENTITY_TYPE_OTHER_IMPORTANT,86,21,0,"Metadata/Expedition/Detonator");
     if(scenario&(Imprisoned|Released))emit(PSDK_ENTITY_TYPE_MONSTER,81,19,2);
     if(scenario&Breach)emit(PSDK_ENTITY_TYPE_RENDERABLE,76,(scenario&Center)?12:19,0,"Metadata/Breach/BreachStarter");
     if(scenario&Essence)emit(PSDK_ENTITY_TYPE_OTHER_IMPORTANT,77,17,0,"Metadata/Essence/Monolith");
@@ -278,6 +286,57 @@ static void checkAuto(){
     scenario=Released;b.update(57700,true);
     check(b.intent==1&&b.aimId==81,"fight released Essence rare immediately");
     h.components.enumerate_buffs=nullptr;
+    scenario=OtherUnique|Pack;b.update(58000,true);
+    check(b.intent==1&&b.aimTier==1&&!b.hasLiveBoss&&!b.foughtBoss,"ordinary unique skips boss rotation and pit lock");
+    check(b.nMobNodes>=3&&!b.hasDensePack,"avoid pack scoring during combat");
+    scenario=Boss|Close;b.update(58100,true);
+    scenario=Boss|DeadBoss|OtherUnique|Loot;b.update(58200,true);
+    check(b.intent==1&&b.aimId==82&&b.bossDropDeadline,"defend during boss pickup without losing the wait");
+    scenario=Loot|ExtraDrop;b.update(65500,true);
+    check(b.intent==4&&b.bossPickupDeadline>70000,"extend pickup for a later batch");
+    scenario=ExtraDrop;b.update(71500,true);
+    check(b.intent==4&&b.bossPickupDeadline>78000,"extend pickup on progress");
+    b.update(80000,true);
+    check(!b.bossPickupDeadline&&b.intent!=4,"ignored drop cannot block exploration forever");
+    b.navMode=NavCombatOnly;
+    scenario=Chest|Ritual|Breach|Shrine|Essence;b.update(81000,true);
+    check(!b.intent,"combat assist cannot approach or click map objects");
+    b.navMode=NavAuto;
+    b.snap.area_change_counter++;scenario=Breach|Center;b.update(82000,true);
+    check(b.breachId&&!b.breachActive,"arrival alone does not verify activation");
+    U64 deadline=b.breachUntil;
+    scenario|=Enemy;b.update(84500,true);
+    check(!b.breachActive&&b.breachUntil==deadline,"unrelated enemy cannot validate or extend Breach");
+    b.snap.player.grid_x=5;b.snap.player.world_x=50;
+    scenario=Breach|Center;b.update(85000,true);
+    check(!b.breachId&&b.intent==3,"displacement before activation retries the starter");
+    b.snap.player.grid_x=10;b.snap.player.world_x=100;
+    scenario=Breach|Center;b.update(86000,true);
+    scenario=Wave;b.update(87000,true);
+    check(b.breachActive&&b.intent==1&&b.waveSeen,"recognize Breach monster and fight wave");
+    scenario=Enemy;b.update(94000,true);
+    check(b.breachUntil==95000,"other pack does not prolong an active Breach");
+    b.snap.area_change_counter++;scenario=Detonator;b.update(96000,true);
+    b.expPlanReady=true;b.expPlanCount=1;b.expPlan[0]={21,34};
+    b.update(96100,true);
+    check(b.intent==5&&b.expAction==1,"Expedition placement planned");
+    b.expeditionInput(1,96100);b.update(96600,true);
+    check(!b.expPlanPlaced&&b.expPending,"placement waits for evidence");
+    scenario|=Charge;b.update(96800,true);
+    check(b.expPlanPlaced==1&&!b.expPending&&b.expAction==2,"verify new explosive at planned cell");
+    b.expeditionInput(2,96800);b.update(97000,true);
+    check(!b.expDetonated,"input alone does not confirm detonation");
+    scenario|=Opened;b.update(97200,true);
+    check(!b.expDetonated,"one inactive detonator sample is insufficient");
+    b.update(97500,true);
+    check(b.expDetonated,"verify sustained detonator state transition");
+    b.snap.area_change_counter++;scenario=0;b.update(98000,true);
+    b.expeditionInput(-1,98000);
+    check(!b.expPlanPlaced&&!b.expDetonated&&b.expBlockedUntil>98000,"blocked Expedition defers without false success");
+    b.navMode=NavClearExplore;
+    b.setGoal({95,34},GoalMonster);b.recoverFromStall();
+    check(!b.hasGoal&&b.grid.chunkAvoided({95,34}),"avoid stalled monster destination in Clear mode");
+    b.navMode=NavAuto;
     h.entities.enumerate=enemies;
 }
 
@@ -389,6 +448,20 @@ extern "C" void StartChecks(){
     check(b.nInteract==1&&!b.chooseInteract(1300),"real chest deferred while close to portal");
     b.guards.beginScan(1750,1080);
     check(!b.chooseInteract(1750),"avoid approaching a chest beside a travel object");
+    auto savedRead=h.components.read_chest;
+    auto savedTarget=h.components.read_targetable;
+    h.components.read_chest=[](uintptr_t,ChestAbi* out){out->valid=1;return 1;};
+    h.components.read_targetable=[](uintptr_t,TargetableAbi* out){
+        out->valid=out->is_targetable=out->is_targeted_by_player=1;return 1;
+    };
+    b.guards.count=1;b.guards.marks[0]={400,440};
+    check(b.chooseInteract(1750)&&b.guardedChest&&b.targeted,"confirmed reachable chest clear of travel labels");
+    b.guards.unmapped=true;
+    check(!b.chooseInteract(1750),"unmapped travel object blocks guarded chest");
+    b.guards.unmapped=false;b.guards.marks[0]={b.aimX,b.aimY};
+    check(!b.chooseInteract(1750),"targeted chest cannot override overlapping travel label");
+    b.guards.count=0;
+    h.components.read_chest=savedRead;h.components.read_targetable=savedTarget;
     b.nTravelObjects=0;
     check(b.chooseInteract(1750)&&b.interactId==portal.id,"real chest eligible after leaving portal");
     h.components.read_minimap_icon=[](uintptr_t,MinimapIconAbi* icon){
@@ -436,7 +509,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"3.0.6"),"DLL metadata 3.0.6");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.0"),"DLL metadata 4.0.0");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);
