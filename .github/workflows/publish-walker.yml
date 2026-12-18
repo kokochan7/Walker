@@ -2,7 +2,7 @@ name: Publish Walker
 on:
   push:
     branches: [main]
-    paths: ['Walker.zip']
+    paths: ['Walker.zip', '.github/workflows/publish-walker.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -15,15 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Fetch release files from the triggering commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for file in Walker.zip Plugins/Walker/Walker.dll Source/Walker.cpp README.txt Checks.txt; do
-            mkdir -p "$(dirname "$file")"
-            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" > "$file"
-          done
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Verify the packaged DLL and prepare release notes
         run: |
           set -euo pipefail
