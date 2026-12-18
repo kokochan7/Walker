@@ -4,7 +4,7 @@
 struct Hit {
     unsigned id;
     int d;
-    int score; // lower is higher priority (tier * 100000 + adjustedDistSq)
+    int score; // lower is higher priority, with distant bosses last in Auto
     int tier;  // 0=Unique/Boss, 1=Rare, 2=Magic, 3=Normal
     int rarity;
     int subtype;
@@ -96,7 +96,7 @@ struct SkillBarSlot {
 };
 
 enum NavMode : int {
-    NavAuto = 0,         // Explore -> High-Density Packs -> Boss
+    NavAuto = 0,         // Map mechanics, packs and exploration before boss
     NavBossOnly = 1,     // Boss/Room/Tile only
     NavClearExplore = 2, // Monsters -> Unexplored Frontier
     NavCombatOnly = 3,   // Combat casting only (no walking)
@@ -367,7 +367,7 @@ struct Logic {
     float prevKiteDx=0,prevKiteDy=0;
     int orbitSign=1; // +1 or -1 for fluid tangential orbital kiting
 
-    // Priority 1: Filter-visible ground loot tracking (Pick My Loot yield)
+    // Bounded ground loot wait in addition to the direct Pick My Loot signal
     static constexpr int kMaxLoot=64;
     static constexpr int kMaxSeenLoot=128;
     LootCand curLoot[kMaxLoot]={};
@@ -1507,7 +1507,9 @@ struct Logic {
         }
 
         // Record live monster positions for high-density pack clustering & low-backtrack fallback.
-        if(d>8*8){
+        // Never reintroduce a deferred boss as the nearest ordinary monster.
+        // Auto also skips failed approach chunks, without suppressing combat.
+        if(d>8*8&&(b.navMode!=NavAuto||(!isBoss&&d>12*12&&!b.grid.chunkAvoided(p)))){
             if(!isBoss&&b.nMobNodes<kMaxMobNodes){
                 int wt=(e->rarity>=2)?4:((e->rarity==1)?2:1);
                 b.mobNodes[b.nMobNodes++]={p,d,wt};
@@ -1532,7 +1534,8 @@ struct Logic {
         else if(e->rarity==1)tier=2;
 
         int dAdj=(e->id==b.stickyId)?(d*85/100):d;
-        int score=tier*100000+dAdj;
+        bool distantBoss=b.navMode==NavAuto&&isBoss&&d>kImmediateCombatRange*kImmediateCombatRange;
+        int score=(distantBoss?4:tier)*100000+dAdj;
 
         if(b.nHit==kMaxHits&&score>=b.hits[kMaxHits-1].score)return 1;
 
@@ -1713,7 +1716,7 @@ struct Logic {
         for(int i=0;i<nHit;i++){
             const Hit& t=hits[i];
 
-            if(t.tier==0||t.d<=immSq)hasImmediateEnemy=true;
+            if(t.d<=immSq||(t.tier==0&&navMode!=NavAuto))hasImmediateEnemy=true;
             if(!picked){
                 aimX=t.x;aimY=t.y;aimCell=t.p;aimId=t.id;stickyId=t.id;
                 aimRarity=t.rarity;aimTier=t.tier;aimHpPool=t.hpPool;
@@ -1778,7 +1781,7 @@ struct Logic {
         return true;
     }
 
-    void updateLootPriority(U64 now){
+    void updateLootPriority(U64 now,bool canWait){
         nearbyLootCount=0;
         if(!lootYieldEnabled){
             lootWaitActive=false;
@@ -1796,6 +1799,14 @@ struct Logic {
             visIds[nVis++]=lc.id;
         }
         nearbyLootCount=nVis;
+        // Don't spend the pickup window while toggled off, fighting a pack,
+        // or while the host is driving. Start it when Walker could actually yield.
+        if(!canWait){
+            lootWaitActive=false;
+            lootWaitUntil=0;
+            nPendingLoot=nPrevLoot=0;
+            return;
+        }
 
         // Detect when a previously visible item disappears (Pick My Loot picked it up!) -> extend yield window.
         bool pickedSomething=false;
@@ -1956,6 +1967,12 @@ struct Logic {
             }
             if(!route->state)route->begin(grid,player,goal);
             if(route->state==1)route->advance(grid,6000);
+            if(navMode==NavAuto&&route->state==1){
+                // Preserve a long-running search instead of replacing it with a boss route.
+                status="Planning route to map content";
+                intent=0;
+                return true;
+            }
             if(route->state!=2){
                 if(route->state<0){
                     // Behind a sealed dungeon wall or impassable barrier: blacklist cleanly!
@@ -2375,6 +2392,15 @@ struct Logic {
         }
     }
 
+    bool outsideBossArea(Cell p)const{
+        constexpr int buffer=kImmediateCombatRange*kImmediateCombatRange;
+        if(hasLiveBoss&&dist(p,liveBossPos)<=buffer)return false;
+        for(int i=0;i<candCount;++i){
+            if(!cands[i].visited&&dist(p,cands[i].p)<=buffer)return false;
+        }
+        return true;
+    }
+
     void selectNavigationGoal(){
         if(navMode==NavBossOnly){
             selectBossGoal();
@@ -2382,13 +2408,6 @@ struct Logic {
         }
 
         if(navMode==NavAuto){
-            // A nearby live boss takes priority over exploration.
-            if(hasLiveBoss&&dist(player,liveBossPos)<=85*85){
-                if(dist(player,liveBossPos)>14*14)setGoal(liveBossPos,GoalLiveBoss);
-                else{hasGoal=false;goalKind=GoalNone;}
-                return;
-            }
-
             // 1. Focus high-density monster packs (preferring unexplored/forward packs, avoiding backtracking).
             if(hasDensePack){
                 setGoal(densePackPos,GoalMonster);
@@ -2396,11 +2415,11 @@ struct Logic {
             }
 
             // 2. Explore unexplored walkable map chunks using forward momentum & cluster-size scoring.
-            if(hasGoal&&goalKind==GoalFrontier&&!grid.chunkVisited(goal)&&dist(player,goal)>20*20&&route&&route->state>=0){
+            if(hasGoal&&goalKind==GoalFrontier&&outsideBossArea(goal)&&!grid.chunkVisited(goal)&&dist(player,goal)>20*20&&route&&route->state>=0){
                 return;
             }
             Cell frontier{};
-            if(grid.findFrontier(player,frontier,headX,headY)){
+            if(grid.findFrontier(player,frontier,headX,headY,[this](Cell p){return outsideBossArea(p);})){
                 setGoal(frontier,GoalFrontier);
                 return;
             }
@@ -2441,7 +2460,7 @@ struct Logic {
     }
 
     void recoverFromStall(){
-        if(goalKind==GoalFrontier){
+        if(goalKind==GoalFrontier||(navMode==NavAuto&&goalKind==GoalMonster)){
             grid.markAvoided(goal);
             hasGoal=false;goalKind=GoalNone;
         }else if(goalKind==GoalAreaRoom||goalKind==GoalTile){
@@ -2676,11 +2695,12 @@ struct Logic {
         selectBestMobPack();
 
         bool hasEnemy=chooseEnemy(now);
-        evaluateKiteAndDodge(hasEnemy);
-        updateLootPriority(now);
+        bool deferBoss=navMode==NavAuto&&hasEnemy&&aimTier==0&&!hasImmediateEnemy;
+        evaluateKiteAndDodge(hasEnemy&&!deferBoss);
+        updateLootPriority(now,running&&!hostAutoActive&&!hasImmediateEnemy&&!inHazard);
 
         // Tier 0 (Safety): immediately step out of lethal Ground Effects when no enemy is in range.
-        if(inHazard&&hasKiteAim&&!hasEnemy&&navMode!=NavCombatOnly){
+        if(inHazard&&hasKiteAim&&(!hasEnemy||deferBoss)&&navMode!=NavCombatOnly){
             aimX=kiteAimX;aimY=kiteAimY;
             intent=2;
             status="Evading ground effect";
@@ -2698,24 +2718,22 @@ struct Logic {
             else status=extended?"Clearing straggler":"Engaging target";
         };
 
-        // Tier 1: Immediate Combat — Close threats (<=38c) & any Unique/Boss in range.
+        // Close threats stay urgent even when Auto is deferring a distant boss.
         if(hasImmediateEnemy){
             enterCombat(false);
             return;
         }
 
-        // Tier 2: Instant Buffs & Triggers — Nearby Shrines & Delirium Mirrors (<=35c).
-        if(tryEnterInteract(now,2))return;
-
-        // Tier 3: Looting — Yield to Pick My Loot before far stragglers pull you away!
-        if(lootYieldEnabled&&(lootWaitActive||hostAutoActive)){
+        // The cursor signal is checked independently on the render thread.
+        // Give a fresh drop a chance before shrines, mechanics and travel.
+        if(lootWaitActive){
             intent=4;
             status="Waiting for Pick My Loot";
             return;
         }
+        if(tryEnterInteract(now,2))return;
 
-        // Tier 4: Extended Combat — Clean up remaining screen-edge stragglers (38c..radius).
-        if(hasEnemy){
+        if(hasEnemy&&!deferBoss){
             enterCombat(true);
             return;
         }
@@ -2731,7 +2749,7 @@ struct Logic {
             return;
         }
 
-        // Tier 7: Exploration — Unexplored Frontier -> High-Density Packs -> Boss.
+        // Auto clears packs and unexplored areas before committing to the boss.
         if(navMode==NavCombatOnly){
             status="No enemies in range";
             return;
@@ -2740,6 +2758,10 @@ struct Logic {
         updateVisitedCandidates();
         selectNavigationGoal();
 
+        if(deferBoss&&(!hasGoal||goalKind==GoalLiveBoss||goalKind==GoalAreaRoom||goalKind==GoalTile)){
+            enterCombat(false);
+            return;
+        }
         if(!hasGoal){
             status=(navMode==NavBossOnly)?"Boss reached / no boss goal":"Area fully explored";
             return;
@@ -2757,11 +2779,11 @@ struct Logic {
         if(!route->state)route->begin(grid,player,goal);
         if(route->state==1)route->advance(grid,running?4500:1500);
         if(route->state<0){
-            if(goalKind==GoalFrontier){
+            if(goalKind==GoalFrontier||(navMode==NavAuto&&goalKind==GoalMonster)){
                 grid.markAvoided(goal);
                 hasGoal=false;goalKind=GoalNone;
                 route->reset();
-                status="Skipping unreachable frontier";
+                status="Skipping unreachable destination";
                 return;
             }
             status="Destination unreachable";

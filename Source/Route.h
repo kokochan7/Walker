@@ -145,6 +145,10 @@ struct Grid{
         if(cx>=0&&cx<vw&&cy>=0&&cy<vh)visited[cy*vw+cx]=2;
     }
 
+    bool chunkAvoided(Cell p)const{
+        return visited&&inside(p)&&visited[(p.y/16)*vw+p.x/16]==2;
+    }
+
     bool chunkVisited(Cell p)const{
         if(!visited)return false;
         int cx=p.x/16,cy=p.y/16;
@@ -155,6 +159,11 @@ struct Grid{
     // prefers large unexplored regions (more unvisited neighbor chunks) and chunks ahead of the
     // player's current travel heading rather than U-turning for tiny 1-chunk slivers behind them.
     bool findFrontier(Cell player,Cell& out,float headX=0.f,float headY=0.f)const{
+        return findFrontier(player,out,headX,headY,[](Cell){return true;});
+    }
+
+    template<class Accept>
+    bool findFrontier(Cell player,Cell& out,float headX,float headY,Accept accept)const{
         if(!visited||!data)return false;
         float bestScore=1e18f;
         Cell best{};
@@ -197,7 +206,7 @@ struct Grid{
 
                 if(score>=bestScore)continue;
                 Cell c{low(w-1,cx*16+8),low(h-1,cy*16+8)};
-                if(walk(c)||snapChunk(cx*16,cy*16,c)){
+                if((walk(c)||snapChunk(cx*16,cy*16,c))&&accept(c)){
                     bestScore=score;best=c;found=true;
                 }
             }

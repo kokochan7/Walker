@@ -1,9 +1,10 @@
 #include "Win.h"
 #include "Logic.h"
 #include "Hotkeys.h"
+#include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="3.0.2";
+static constexpr char version[]="3.0.3";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -462,6 +463,8 @@ struct Walker final : PluginV6 {
     WalkerConfig cfg{};
     Hotkeys bind{};
     InputDriver input{};
+    LootCursor lootCursor{};
+    U64 lastPickerFrame=0;
 
     // Background scan/pathing worker & published immutable snapshot for render/input thread
     SRWLOCK_ABI lock{};
@@ -789,7 +792,7 @@ struct Walker final : PluginV6 {
             }
             b.update(t0,wantRun);
             if(wantRun&&b.intent==1)b.trackAttackProgress(t0);
-            else if(b.intent!=1)b.watchTargetId=0;
+            else b.watchTargetId=0;
             U64 t1=GetTickCount64();
 
             ++workerTicks;
@@ -894,6 +897,7 @@ struct Walker final : PluginV6 {
         cfg.load(dir);
         applyLogicConfig(cfg);
         capture=0;note=nullptr;holdReason=nullptr;
+        lastPickerFrame=0;
         armed=true;toggledOn=false;prevRunDown=false;released=true;runningNow=false;
         live=true;lastLogicTick=stamp=stampAt=nextDodgeAt=lastDodgeAt=0;
         nextCastAt=nextSecondaryAt=retreatStartedAt=0;
@@ -914,12 +918,14 @@ struct Walker final : PluginV6 {
         postReload();
         syncEntityScanFlags();
         if(cfg.backgroundWorker)startWorker();
-        b.logInfo("Walker 3.0.2 enabled");
+        b.logInfo("Walker 3.0.3 enabled");
     }
 
     void OnDisable()override{
         unsubscribeEvents();
         stopWorker();
+        lootCursor.close();
+        lastPickerFrame=0;
         input.releaseAll();
         bool wasLive=live;
         live=false;toggledOn=false;runningNow=false;
@@ -1091,7 +1097,7 @@ struct Walker final : PluginV6 {
         bool changed=false;
         bool workerToggled=false;
         beginCard("##walkerCombat");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Tier 1 & 4: Combat & Skills (Close <=38c / Boss first, Stragglers after Loot)");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Combat & Skills (close threats first, distant enemies after loot)");
         ImGui::Separator();
         const char* keys="A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0";
         const char* optKeys="Off\0A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0";
@@ -1147,20 +1153,21 @@ struct Walker final : PluginV6 {
 
         // --- Tier 3: Looting (Pick My Loot) Card ---
         beginCard("##walkerLoot");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Tier 3: Looting (Pick My Loot — right after immediate pack dies)");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Pick My Loot compatibility");
         ImGui::Separator();
-        changed|=ImGui::Checkbox("Yield to Pick My Loot after immediate threats are cleared###lootYield",&cfg.lootYieldEnabled);
+        changed|=ImGui::Checkbox("Pause Walker for Pick My Loot###lootYield",&cfg.lootYieldEnabled);
         if(cfg.lootYieldEnabled){
+            ImGui::TextDisabled("Cursor channel: %s",lootCursor.linked()?"connected":"not detected");
             changed|=ImGui::SliderInt("Loot detection range###lootRange",&cfg.lootRange,15,80,"%d cells");
             changed|=ImGui::SliderInt("Loot pickup wait window###lootWait",&cfg.lootWaitMs,200,2500,"%d ms");
-            ImGui::TextDisabled("Auto-extends on each pickup; ignores untouched items once window expires.");
+            ImGui::TextDisabled("Active pickups override the timer. Ignored drops time out.");
         }
         endCard();
         ImGui::Spacing();
 
         // --- Tier 2 & 5: Auto-Interact Card (Shrines, Supplies, Chests, Effigies) ---
         beginCard("##walkerInteract");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Tier 2 & 5: Auto-Interact (Shrines early <=35c; Supplies, Chests & Effigies safe)");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Auto-Interact (Shrines within 35 cells, Supplies, Chests and Effigies)");
         ImGui::Separator();
         changed|=ImGui::Checkbox("Auto-interact with nearby objects when in range###interactOn",&cfg.interactEnabled);
         if(cfg.interactEnabled){
@@ -1190,7 +1197,7 @@ struct Walker final : PluginV6 {
 
         // --- Tier 2 & 6: Endgame Mechanics Card ---
         beginCard("##walkerMechanics");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Tier 2 & 6: Endgame Mechanics (Delirium early; Breach/Abyss -> Essence -> Ritual -> Expedition)");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Endgame Mechanics (Delirium, Breach, Abyss, Essence, Ritual, Expedition)");
         ImGui::Separator();
         changed|=ImGui::Checkbox("Essences (click monoliths & imprisoned rares)###mechEss",&cfg.mechEssence);
         changed|=ImGui::Checkbox("Expedition (auto-place optimal charges & detonate)###mechExp",&cfg.mechExpedition);
@@ -1213,9 +1220,9 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Tier 7: Navigation & Exploration Card ---
+        // --- Navigation & Exploration Card ---
         beginCard("##walkerNav");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Tier 7: Navigation & Exploration");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Navigation & Exploration");
         ImGui::Separator();
         int actMode=cfg.toggleMode?0:1;
         if(ImGui::Combo("Run activation###actMode",&actMode,"Toggle to run (press once)\0Hold to run\0")){
@@ -1229,7 +1236,7 @@ struct Walker final : PluginV6 {
             input.releaseAll();
             changed=true;
         }
-        const char* modes="Auto (Explore & Packs -> Boss)\0Boss Rush Only\0Clear Monsters & Explore\0Combat Assist Only\0";
+        const char* modes="Auto (Map content first, boss last)\0Boss Rush Only\0Clear Monsters & Explore\0Combat Assist Only\0";
         changed|=ImGui::Combo("Navigation mode###navMode",&cfg.navMode,modes);
         changed|=ImGui::SliderInt("Path look ahead###look",&cfg.look,8,48,"%d cells");
         changed|=ImGui::Checkbox("Restrict to endgame maps only (Map*)###endgameOnly",&cfg.endgameOnly);
@@ -1381,6 +1388,7 @@ struct Walker final : PluginV6 {
         if(!b.h||!live)return;
 
         b.h->game.get_snapshot(&liveSnap);
+        bool pickerBusy=cfg.lootYieldEnabled&&lootCursor.shouldYield(now);
 
         // Area change: release held keys & reset local timers immediately, NEVER disarm Walker!
         bool areaFlag=__atomic_load_n(&areaDirtyFlag,__ATOMIC_ACQUIRE)!=0;
@@ -1452,11 +1460,14 @@ struct Walker final : PluginV6 {
         }
 
         bool wantRun=cfg.toggleMode?toggledOn:(runDown&&released);
+        // While the picker owns input, keep telemetry fresh but do not count
+        // the pause toward the attack watchdog or consume new loot waits.
+        bool drive=wantRun&&!pickerBusy;
 
         if(workerRunning){
             __atomic_store_n(&heartbeatMs,now,__ATOMIC_RELEASE);
-            int prevWant=__atomic_exchange_n(&wantRunFlag,wantRun?1:0,__ATOMIC_ACQ_REL);
-            if((wantRun&&!prevWant)||areaChanged){
+            int prevWant=__atomic_exchange_n(&wantRunFlag,drive?1:0,__ATOMIC_ACQ_REL);
+            if((drive&&!prevWant)||areaChanged){
                 if(wakeEvent)SetEvent(wakeEvent);
             }
             AcquireSRWLockExclusive(&lock);
@@ -1477,11 +1488,11 @@ struct Walker final : PluginV6 {
                 b.reset();
             }
             U64 cadence=wantRun?24:100;
-            if(!lastLogicTick||(now>=lastLogicTick&&now-lastLogicTick>=cadence)){
+            if(!lastLogicTick||(drive&&lastPickerFrame)||(now>=lastLogicTick&&now-lastLogicTick>=cadence)){
                 lastLogicTick=now;
-                b.update(now,wantRun);
-                if(wantRun&&b.intent==1)b.trackAttackProgress(now);
-                else if(b.intent!=1)b.watchTargetId=0;
+                b.update(now,drive);
+                if(drive&&b.intent==1)b.trackAttackProgress(now);
+                else b.watchTargetId=0;
             }
             fillPublishedFrame(b,view,++publishSeq,workerAckSeq,now,0,0);
             AcquireSRWLockExclusive(&lock);
@@ -1497,6 +1508,22 @@ struct Walker final : PluginV6 {
             wantRun=false;
             __atomic_store_n(&wantRunFlag,0,__ATOMIC_RELEASE);
             input.releaseAll();
+        }
+
+        // Sample on the input thread, including between worker scans. This
+        // must precede dodge, casts, mouse handling and every movement path.
+        if(wantRun&&(pickerBusy||(cfg.lootYieldEnabled&&lootCursor.shouldYield(GetTickCount64())))){
+            lastPickerFrame=now;
+            pauseTick("Pick My Loot has the cursor");
+            return;
+        }
+        if(lastPickerFrame){
+            // Drop any aim/approach decision made before the loot handoff.
+            if(wantRun&&view.intent&&view.scannedAt<=lastPickerFrame){
+                pauseTick("Refreshing after pickup");
+                return;
+            }
+            lastPickerFrame=0;
         }
 
         if(view.hostAutoActive){
@@ -1538,6 +1565,14 @@ struct Walker final : PluginV6 {
         if(view.intent!=1||!view.needKite)retreatStartedAt=0;
         float ox=view.hasPlayerScreen?view.playerScreenX:liveSnap.screen_width*0.5f;
         float oy=view.hasPlayerScreen?view.playerScreenY:liveSnap.screen_height*0.47f;
+
+        if(view.intent==4){
+            input.releaseAll();
+            progressAt=0;
+            interactApproachId=0;interactApproachAt=0;interactStartAt=0;
+            expPlaceStage=0;expApproachAt=0;
+            return;
+        }
 
         // --- Safety Guard: Reactive Dodge Roll to avoid incoming damage / Ground Effects ---
         if(cfg.dodgeEnabled&&view.shouldDodge&&now>=nextDodgeAt){
@@ -1630,15 +1665,6 @@ struct Walker final : PluginV6 {
 
         // Left combat: release continuously held cast key immediately!
         input.releaseCast();
-
-        // --- Priority 2: Looting (Pick My Loot) — hands off mouse & keyboard completely! ---
-        if(view.intent==4){
-            input.releaseMove();
-            progressAt=0;
-            interactApproachId=0;interactApproachAt=0;interactStartAt=0;
-            expPlaceStage=0;expApproachAt=0;
-            return;
-        }
 
         // Never dispatch object inputs from an old scan after a toggle,
         // camera movement, or a stalled worker. Wait for a fresh decision.
@@ -1869,7 +1895,7 @@ EXPORT const PluginInfoAbi* PluginSDK_GetInfo(){
         "Walker",
         version,
         "kokochan7",
-        "SDK v6 WASD assistant: background scan worker, entity metadata cache, local matrix projection & 7-tier priority."
+        "SDK v6 WASD assistant: background scan worker, entity metadata cache, map content before bosses and Pick My Loot support."
     };
     return &info;
 }

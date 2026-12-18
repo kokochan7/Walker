@@ -1,4 +1,6 @@
 #include "Win.h"
+#include "PickMyLoot.h"
+extern "C" __declspec(dllimport) HANDLE CreateFileMappingW(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*);
 #include "Logic.h"
 #include "imgui_internal.h"
 #include "Marker.h"
@@ -70,6 +72,106 @@ static void enemies(PsdkEntityVisitorFn visit,void* ud){
     e.id=6;c.targetable=1;e.grid_x=36;e.world_x=360;visit(&e,&c,ud);
     e.id=7;e.grid_x=25;e.world_x=250;visit(&e,&c,ud);
 }
+// Independent writer for the documented Pick My Loot PML1 protocol.
+// Use a private test name so this never writes to a running picker's channel.
+static void checkLootCursor(){
+    LootCursor reader;
+    wchar_t name[]=L"Local\\WalkerTest_Loot_0000000000000000";
+    U64 nonce=GetTickCount64();
+    for(int i=0;i<16;++i)name[sizeof(name)/sizeof(*name)-2-i]=L"0123456789abcdef"[(nonce>>(4*i))&15];
+    check(!reader.shouldYield(1000,name)&&!reader.linked(),"no picker installed leaves input available");
+    HANDLE map=CreateFileMappingW((HANDLE)(intptr_t)-1,nullptr,4,0,16,name);
+    auto* data=map?(U64*)MapViewOfFile(map,2,0,0,16):nullptr;
+    check(data!=nullptr,"create isolated pickup channel");
+    data[0]=1;data[1]=2250;
+    check(!reader.shouldYield(1500,name)&&!reader.linked(),"reject a foreign channel");
+    data[0]=0x504D4C31;
+    data[1]=9000;
+    check(reader.linked()&&!reader.shouldYield(1510,name),"ignore invalid far-future deadline");
+    data[1]=2270;
+    check(reader.shouldYield(1520,name)&&data[1]==2270,"honor cursor ownership without writing to picker");
+    data[1]=0;
+    check(reader.shouldYield(2020,name),"bridge picker retry and cursor restore");
+    data[1]=2800;
+    check(reader.shouldYield(2050,name)&&reader.shouldYield(2750,name),"renew ownership beyond original loot timeout");
+    check(!reader.shouldYield(3400,name),"expired picker deadline resumes input");
+    reader.close();
+    UnmapViewOfFile(data);CloseHandle(map);
+}
+
+enum Scenario { Boss=1, Close=2, Pack=4, Chest=8, Shrine=16, Loot=32, Enemy=64, Hidden=128, Ritual=256 };
+static int scenario=0;
+static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
+    auto emit=[&](int type,unsigned id,int x,int rarity,const char* path=nullptr){
+        ComponentAddressesAbi c{};c.positioned=c.targetable=c.life=1;
+        EntityInfoAbi e{};e.is_valid=1;e.entity_type=type;e.id=id;e.rarity=rarity;
+        e.hp_current=e.hp_max=100;e.grid_x=x;e.world_x=x*10;e.grid_y=34;e.world_y=340;
+        e.path_addr=(uintptr_t)path;
+        if(type==PSDK_ENTITY_TYPE_ITEM&&(scenario&Hidden))c.targetable=2;
+        visit(&e,&c,ud);
+    };
+    if(scenario&Boss)emit(PSDK_ENTITY_TYPE_MONSTER,50,(scenario&Close)?28:63,3);
+    if(scenario&Pack)for(unsigned i=0;i<3;i++)emit(PSDK_ENTITY_TYPE_MONSTER,60+i,95+i,0);
+    if(scenario&Chest)emit(PSDK_ENTITY_TYPE_CHEST,71,20,2,"Metadata/Chests/SupplyChest");
+    if(scenario&Shrine)emit(PSDK_ENTITY_TYPE_SHRINE,72,21,0);
+    if(scenario&Loot)emit(PSDK_ENTITY_TYPE_ITEM,73,18,0);
+    if(scenario&Enemy)emit(PSDK_ENTITY_TYPE_MONSTER,74,22,0);
+    if(scenario&Ritual)emit(PSDK_ENTITY_TYPE_OTHER_IMPORTANT,75,30,0,"Metadata/Ritual/Altar");
+}
+
+static void checkAuto(){
+    h.entities.enumerate=mapEntities;
+    b.navMode=NavAuto;
+    scenario=Boss;b.update(1200,true);
+    check(b.hasLiveBoss&&!b.hasNearestMonster&&b.intent==2&&b.goalKind==GoalFrontier&&
+          b.outsideBossArea(b.goal),"Auto explores away from distant boss");
+    scenario=Boss|Pack;b.update(1300,true);
+    check(b.goalKind==GoalMonster&&b.goal.x>=95&&b.intent==2,"dense pack before boss");
+    scenario=Boss|Chest;b.update(1400,true);
+    check(b.intent==3&&b.interactId==71,"chest before boss");
+    scenario=Boss|Ritual;b.update(1500,true);
+    check(b.intent==3&&b.interactId==75,"Ritual before boss");
+    scenario=Boss|Enemy;b.update(1600,true);
+    check(b.intent==1&&b.aimId==74,"close normal enemy before distant boss");
+    scenario=Boss|Close|Chest;b.update(1700,true);
+    check(b.intent==1&&b.aimId==50,"defend against a close boss");
+    scenario=Boss;b.navMode=NavBossOnly;b.update(1800,true);
+    check(b.intent==1&&b.aimId==50,"Boss Rush retains combat priority");
+    b.navMode=NavAuto;memset(b.grid.visited,1,b.grid.vw*b.grid.vh);
+    b.update(1900,true);
+    check(b.intent==1&&b.aimId==50,"engage visible boss after clearing map");
+    b.radius=45;b.update(2000,true);
+    check(b.intent==2&&b.goalKind==GoalLiveBoss,"route to boss after exploration");
+    b.radius=60;
+    scenario=Loot|Shrine;b.update(2100,false);b.update(3200,false);
+    check(!b.lootWaitActive,"standby does not spend pickup window");
+    scenario|=Enemy;b.update(3300,true);b.update(4400,true);
+    check(b.intent==1&&!b.lootWaitActive,"fallback preserves immediate defense");
+    scenario=Loot|Shrine;b.update(4500,true);
+    check(b.intent==4&&b.lootWaitActive,"loot before shrine after combat");
+    scenario=Shrine;b.update(4550,true);
+    check(b.intent==3&&b.interactId==72,"resume shrine after pickup");
+    scenario=Loot|Hidden;b.update(4600,true);
+    check(!b.lootWaitActive,"hidden item does not pause");
+    scenario=Loot;b.update(4650,true);
+    check(b.lootWaitActive,"newly visible loot gets a bounded window");
+    b.update(5400,true);b.update(6100,true);
+    check(b.intent!=4&&!b.lootWaitActive,"ignored item does not stall Walker");
+    b.lootYieldEnabled=false;scenario=Loot|Shrine;b.update(6200,true);
+    check(b.intent==3&&!b.lootWaitActive,"disabled loot yield leaves shrine handling active");
+    b.lootYieldEnabled=true;
+    scenario=0;
+    b.candCount=0;b.addCandidate({104,104},GoalAreaRoom);
+    b.grid.visited[6*b.grid.vw+6]=0;
+    b.grid.visited[6*b.grid.vw+1]=0;
+    b.update(6300,true);
+    check(b.goalKind==GoalFrontier&&b.goal.x<32,"prefer unexplored content outside known boss room");
+    b.grid.visited[6*b.grid.vw+1]=1;
+    b.update(6400,true);
+    check(b.goalKind==GoalAreaRoom&&b.intent==2,"return to known boss room after other frontiers");
+    h.entities.enumerate=enemies;
+}
+
 static void setup(){
     memset(&h,0,sizeof(h));
     h.size_bytes=sizeof(h);h.version=6;
@@ -104,7 +206,7 @@ static ImGuiContext* newContext(){
 }
 
 extern "C" void StartChecks(){
-    Initialize();setup();
+    Initialize();setup();checkLootCursor();
     const char* token=strstr(GetCommandLineA(),"--folder=");
     check(token!=nullptr,"config path supplied");const char* path=token+9;
     char cleanPath[1300];copyText(cleanPath,sizeof(cleanPath),path);
@@ -197,6 +299,7 @@ extern "C" void StartChecks(){
     check(b.hasGoal&&b.goalKind==GoalAreaRoom&&b.intent==2,"AreaGraph boss room navigation");
     roomsMode=0;b.navMode=NavAuto;b.snap.area_change_counter++;roomRev=3;b.update(1100,true);
     check(b.hasGoal&&b.goalKind==GoalFrontier&&b.intent==2,"frontier exploration fallback when no boss known");
+    checkAuto();
     for(int y=0;y<120;y++)b.grid.data[y*64+15]=0x10;
     b.grid.buildCoarse();
     check(!b.grid.walk({30,25})&&b.grid.walk({31,25}),"packed grid even and odd cells");
@@ -212,7 +315,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"3.0.2"),"DLL metadata 3.0.2");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"3.0.3"),"DLL metadata 3.0.3");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

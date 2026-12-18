@@ -4,7 +4,7 @@ function New-Imports([string]$lib,[string]$functions){
     & $lld -flavor link /lib /machine:x64 "/def:obj\$lib.def" "/out:obj\$lib.lib"
     if ($LASTEXITCODE) {throw "Failed to make import library $lib"}
 }
-New-Imports kernel32 'GetPrivateProfileIntW WritePrivateProfileStringW GetTickCount64 GetModuleFileNameW CreateFileW GetFileSize ReadFile CloseHandle ExitProcess GetStdHandle GetCommandLineA WriteFile MultiByteToWideChar CreateThread WaitForSingleObject CreateEventW SetEvent Sleep InitializeSRWLock AcquireSRWLockExclusive ReleaseSRWLockExclusive'
+New-Imports kernel32 'GetPrivateProfileIntW WritePrivateProfileStringW GetTickCount64 GetModuleFileNameW CreateFileW GetFileSize ReadFile CloseHandle OpenFileMappingW MapViewOfFile UnmapViewOfFile CreateFileMappingW ExitProcess GetStdHandle GetCommandLineA WriteFile MultiByteToWideChar CreateThread WaitForSingleObject CreateEventW SetEvent Sleep InitializeSRWLock AcquireSRWLockExclusive ReleaseSRWLockExclusive'
 New-Imports user32 'GetForegroundWindow GetAsyncKeyState GetClientRect GetWindowThreadProcessId ClientToScreen GetSystemMetrics MapVirtualKeyW SendInput'
 # Share the host's Universal CRT heap for all buffers that can cross ImGui contexts.
 New-Imports api-ms-win-crt-heap-l1-1-0 'malloc calloc free realloc'

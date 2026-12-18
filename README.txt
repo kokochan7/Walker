@@ -1,4 +1,25 @@
-Walker 3.0.2     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 3.0.3     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 3.0.3
+- Auto prioritizes enabled map encounters, chests, monster packs and unexplored
+  areas before heading to the boss. It avoids picking exploration destinations
+  within 38 cells of a known boss or unvisited boss room or tile. Walker still
+  fights close threats, including a boss already in range within 38 cells.
+  Boss Rush retains its original priority.
+- Pick My Loot compatibility is on by default. Enable and start Pick My Loot
+  separately (default F5), then start Walker (default F8). Keep "Pause Walker
+  for Pick My Loot" checked in Walker settings. The cursor channel indicator
+  shows whether Walker can read the shared signal, not whether picking is on.
+- While Pick My Loot owns the cursor, Walker releases its inputs and pauses
+  combat, dodging, movement and interactions. It keeps the run toggle on and
+  resumes after 600 ms of inactivity to allow retries and cursor restoration.
+  Toggling Walker off during pickup still stops it.
+- The range and wait sliders control a separate, bounded wait for nearby
+  visible items after close threats are cleared. This also works without the
+  cursor signal. Ignored drops time out. Walker never changes loot filters
+  or chooses which items Pick My Loot should collect.
+- Compatibility uses the read-only PML1 protocol documented in
+  https://github.com/POEFixer/PickMyLoot/blob/HEAD/Plugins/PickMyLoot/src/ipc/Coordination.h
 
 What's new in 3.0.2
 - Walker ignores boss checkpoints as destinations. Boss navigation still uses
@@ -287,7 +308,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.2 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 3.0.3 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

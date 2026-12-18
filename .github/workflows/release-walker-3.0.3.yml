@@ -1,0 +1,25 @@
+name: Publish Walker 3.0.3
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-walker-3.0.3.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kokochan7/Walker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested archive and publish the PoeFixer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/Walker.zip?ref=$GITHUB_SHA" --jq '.content' | base64 --decode > Walker.zip
+          echo '843106e10801d1f69123a48f70837305dc094b8b4e39b07f35add0721754b7d9  Walker.zip' | sha256sum -c -
+          test "$(unzip -Z1 Walker.zip)" = 'Plugins/Walker/Walker.dll'
+          unzip -p Walker.zip Plugins/Walker/Walker.dll > Walker.dll
+          echo '7c3a193d1bb9e075c26df91bd8e4a2de26078324f318ced828205dd85b06f673  Walker.dll' | sha256sum -c -
+          gh release create v3.0.3 Walker.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Walker 3.0.3' --notes 'Auto prioritizes map encounters, packs and exploration before distant bosses. Close threats still trigger combat. Boss Rush is unchanged. Walker pauses while Pick My Loot controls the cursor and resumes automatically. Enable and start Pick My Loot separately. All 73 automated checks passed under Wine. Live gameplay remains untested.'
