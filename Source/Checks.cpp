@@ -373,6 +373,63 @@ static ImGuiContext* newContext(){
     io.Fonts->AddFontDefault();io.Fonts->Build();return ctx;
 }
 
+static void checkHudDrag(const char* path){
+    auto* ctx=newContext();
+    WalkerConfig cfg{};
+    bool moving=false,locked=false;
+    PublishedFrame frame{};
+    HostAbi host{};
+    auto render=[&](){
+        ImGui::GetIO().ConfigWindowsMoveFromTitleBarOnly=true;
+        ImGui::NewFrame();
+        drawHudWindow(&locked,frame,&host,cfg,moving,true,false,true,false,false,nullptr,"F8");
+        ImGui::Render();
+    };
+    auto drag=[&](ImGuiWindow* win,float offset){
+        auto& io=ImGui::GetIO();
+        float x=win->DC.CursorStartPos.x+offset,y=win->DC.CursorStartPos.y+5;
+        io.AddMousePosEvent(x,y);render();
+        io.AddMouseButtonEvent(0,true);render();
+        io.AddMousePosEvent(x+123,y+56);render();
+        bool grabbed=ctx->MovingWindow==win;
+        io.AddMouseButtonEvent(0,false);render();
+        return grabbed;
+    };
+    render();render();render();
+    auto* win=ImGui::FindWindowByName("Walker###Walker.hud");
+    check(win&&cfg.hudX==-1&&cfg.hudY==-1,"fallback HUD starts without a saved position");
+    ImVec2 start=win->Pos;
+    check(drag(win,2)&&win->Pos.x==start.x+123&&win->Pos.y==start.y+56,
+          "drag the HUD grip with title-bar-only movement enabled");
+    check(!moving&&cfg.hudX==win->Pos.x&&cfg.hudY==win->Pos.y&&cfg.save(path),
+          "fallback HUD records its position on release");
+    ImVec2 saved=win->Pos;
+    ImGui::DestroyContext(ctx);
+    ctx=newContext();
+    cfg=WalkerConfig{};cfg.load(path);
+    render();render();
+    win=ImGui::FindWindowByName("Walker###Walker.hud");
+    check(win&&win->Pos.x==saved.x&&win->Pos.y==saved.y,"restore HUD position in a fresh context");
+
+    host.size_bytes=sizeof(host);
+    host.info_window_begin=[](void* token,const InfoWindowDescAbi* desc,uint8_t*,InfoWindowFrameAbi* out)->int32_t{
+        bool lock=*(bool*)token;
+        out->interactive=!lock;
+        out->visible=ImGui::Begin("Native HUD",nullptr,desc->imgui_flags|(lock?ImGuiWindowFlags_NoMove:0));
+        return 1;
+    };
+    host.info_window_end=[](void*){ImGui::End();};
+    locked=true;
+    render();render();render();
+    win=ImGui::FindWindowByName("Native HUD");
+    check(win&&!drag(win,24),"locked host HUD ignores status text drags");
+    locked=false;render();
+    start=win->Pos;
+    check(drag(win,24)&&win->Pos.x==start.x+123&&win->Pos.y==start.y+56&&
+          cfg.hudX==saved.x&&cfg.hudY==saved.y,"drag status text and leave host position storage to POEFixer");
+    ImGui::DestroyContext(ctx);
+}
+
 extern "C" void StartChecks(){
     Initialize();setup();checkLootCursor();
     const char* token=strstr(GetCommandLineA(),"--folder=");
@@ -509,7 +566,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.0"),"DLL metadata 4.0.0");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.1"),"DLL metadata 4.0.1");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);
@@ -531,5 +588,6 @@ extern "C" void StartChecks(){
     ImGui::SetCurrentContext(ctx);
     plugin->SaveSettings();plugin->OnDisable();DestroyPlugin(plugin);
     ImGui::DestroyContext(overlay);ImGui::DestroyContext(ctx);
-    check(true,"native shutdown");ExitProcess(0);
+    check(true,"native shutdown");
+    checkHudDrag(path);ExitProcess(0);
 }

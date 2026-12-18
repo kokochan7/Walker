@@ -199,6 +199,7 @@ struct WalkerConfig {
     bool showRanges=true;           // toggleable world-space Combat / Kite / Interact cell radius rings
     bool mapRoute=true;
     bool showHud=true;
+    int hudX=-1,hudY=-1; // fallback overlay pixels. POEFixer InfoWindow owns its own position.
 
     void clamp(){
         inputMode=high(0,low(1,inputMode));
@@ -281,6 +282,8 @@ struct WalkerConfig {
         ok&=Hotkeys::writeInt(file,L"ShowRanges",showRanges?1:0);
         ok&=Hotkeys::writeInt(file,L"MapRoute",mapRoute?1:0);
         ok&=Hotkeys::writeInt(file,L"ShowHud",showHud?1:0);
+        ok&=Hotkeys::writeInt(file,L"HudX",hudX);
+        ok&=Hotkeys::writeInt(file,L"HudY",hudY);
         return ok;
     }
 
@@ -341,6 +344,9 @@ struct WalkerConfig {
         showRanges        =GetPrivateProfileIntW(L"Walker",L"ShowRanges",showRanges?1:0,file)!=0;
         mapRoute          =GetPrivateProfileIntW(L"Walker",L"MapRoute",mapRoute?1:0,file)!=0;
         showHud           =GetPrivateProfileIntW(L"Walker",L"ShowHud",showHud?1:0,file)!=0;
+        hudX=(int)GetPrivateProfileIntW(L"Walker",L"HudX",-1,file);
+        hudY=(int)GetPrivateProfileIntW(L"Walker",L"HudY",-1,file);
+        if(hudX<0||hudY<0)hudX=hudY=-1;
         clamp();
     }
 };

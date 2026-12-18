@@ -1,4 +1,12 @@
-Walker 4.0.0     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 4.0.1     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 4.0.1
+- Drag the six-dot grip or the status text to move the in-game Walker HUD.
+  If the HUD is locked, open its gear menu and turn off Lock window.
+- POEFixer remembers the position. On older versions without the gear menu,
+  Walker saves the position when you release the mouse button.
+- Tested dragging, locking and position restoration with simulated mouse input
+  under Wine. Live gameplay is untested.
 
 What's new in 4.0.0
 - Walker verifies the hovered target before clicking Essence, Supplies, Strongboxes
@@ -374,7 +382,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 4.0.0 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 4.0.1 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

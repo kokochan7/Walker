@@ -875,3 +875,149 @@ PASS no growth of full foreground buffers
 PASS bounded marker uses only existing capacity
 PASS native shutdown
 PASS simulated input dispatch (15 checks)
+
+=== Walker 4.0.1 Windows x64 checks under Wine ===
+PASS no picker installed leaves input available
+PASS create isolated pickup channel
+PASS reject a foreign channel
+PASS ignore invalid far-future deadline
+PASS honor cursor ownership without writing to picker
+PASS bridge picker retry and cursor restore
+PASS renew ownership beyond original loot timeout
+PASS expired picker deadline resumes input
+PASS config path supplied
+PASS require isolated hotkey test folder
+PASS read all 86 enabled boss definitions
+PASS wildcard target
+PASS area-specific rule
+PASS map matching, native walkable+height grids and handle release
+PASS walk toward boss
+PASS grid conversion fallback
+PASS prioritize closest eligible enemy
+PASS skip allies, hidden, sleeping and dead
+PASS pause guard
+PASS death guard
+PASS endgame-only campaign guard
+PASS multiple boss tiles pick nearest candidate instead of freezing
+PASS ignore boss checkpoint and keep tile route
+PASS navigate past checkpoint toward unvisited boss tile
+PASS boss checkpoint alone cannot create a destination
+PASS checkpoint protected on arrival
+PASS town portal and destination label protected
+PASS hideout guard published with clear space outside
+PASS suppress even shifted labels near travel objects
+PASS missing scan does not re-enable clicks
+PASS skip overlapping chest and select clear alternative
+PASS movement clears overlapping guards without reversing
+PASS unnamed area transition protected
+PASS unknown rare minimap object is not a supply chest
+PASS travel terrain overrides apparent chest
+PASS real chest deferred while close to portal
+PASS avoid approaching a chest beside a travel object
+PASS confirmed reachable chest clear of travel labels
+PASS unmapped travel object blocks guarded chest
+PASS targeted chest cannot override overlapping travel label
+PASS real chest eligible after leaving portal
+PASS checkpoint icon overrides chest path
+PASS start retreat inside spacing threshold
+PASS keep retreat steady across threshold jitter
+PASS end retreat after safe clearance
+PASS AreaGraph boss room navigation
+PASS frontier exploration fallback when no boss known
+PASS Auto explores away from distant boss
+PASS dense pack before boss
+PASS chest before boss
+PASS Ritual before boss
+PASS close normal enemy before distant boss
+PASS defend against a close boss
+PASS publish boss location without projectile lead
+PASS keep attacking after boss crosses 38 cells with adds and map content
+PASS hold pit while boss is hidden
+PASS fight adds during boss transition
+PASS resume boss before Ritual after transition
+PASS wait for boss drops before chest
+PASS Boss Rush retains combat priority
+PASS engage visible boss after clearing map
+PASS route to boss after exploration
+PASS standby does not spend pickup window
+PASS fallback preserves immediate defense
+PASS loot before shrine after combat
+PASS resume shrine after pickup
+PASS hidden item does not pause
+PASS newly visible loot gets a bounded window
+PASS ignored item does not stall Walker
+PASS disabled loot yield leaves shrine handling active
+PASS prefer unexplored content outside known boss room
+PASS return to known boss room after other frontiers
+PASS approach arena center at entry before boss spawns
+PASS fight from far edge of boss room with unexplored map
+PASS move toward out-of-range pit boss instead of exploring
+PASS drop stale route on temporary boss loss
+PASS recover if boss disappears without death event
+PASS allow delayed spawn on boss tile
+PASS attack spawned boss on visited tile
+PASS discard boss focus on area change
+PASS boss death animation holds exploration even without drops
+PASS boss pickup survives ordinary loot window
+PASS allow another batch after pickup
+PASS resume content after boss pickup settles
+PASS old ground items do not count as boss drops
+PASS no visible boss drops cannot stall Walker
+PASS walk closer to non-targetable Breach at nine cells
+PASS stop on Breach center without clicking
+PASS hold activation after starter disappears
+PASS fight Breach wave
+PASS keep local between waves
+PASS resume chest after wave inactivity
+PASS Clasped Hand is a reward chest
+PASS blue Supplies wagon body aim
+PASS rare Supplies wagon
+PASS skip opened Supplies
+PASS strongbox subtype without chest component or path
+PASS target Essence monolith
+PASS adjust Essence aim after missed click
+PASS stop retrying an unresponsive Essence
+PASS distinguish imprisonment from active Essence monster bonuses
+PASS highlightable imprisoned rare is clickable
+PASS fight released Essence rare immediately
+PASS ordinary unique skips boss rotation and pit lock
+PASS avoid pack scoring during combat
+PASS defend during boss pickup without losing the wait
+PASS extend pickup for a later batch
+PASS extend pickup on progress
+PASS ignored drop cannot block exploration forever
+PASS combat assist cannot approach or click map objects
+PASS arrival alone does not verify activation
+PASS unrelated enemy cannot validate or extend Breach
+PASS displacement before activation retries the starter
+PASS recognize Breach monster and fight wave
+PASS other pack does not prolong an active Breach
+PASS Expedition placement planned
+PASS placement waits for evidence
+PASS verify new explosive at planned cell
+PASS input alone does not confirm detonation
+PASS one inactive detonator sample is insufficient
+PASS verify sustained detonator state transition
+PASS blocked Expedition defers without false success
+PASS avoid stalled monster destination in Clear mode
+PASS one Vulnerability then repeat one Vines per three Entangles
+PASS new boss waits for successful opener
+PASS per-boss progress and custom Entangle key
+PASS fresh boss opener after area reset
+PASS packed grid even and odd cells
+PASS A* detour and clear next waypoint
+PASS blocked destination
+PASS Hotkeys::label writes Mouse 4 into caller buffer
+PASS DLL metadata 4.0.1
+PASS native factory and virtual dispatch
+PASS inactive foreground layer left alone
+PASS no growth of full foreground buffers
+PASS bounded marker uses only existing capacity
+PASS native shutdown
+PASS fallback HUD starts without a saved position
+PASS drag the HUD grip with title-bar-only movement enabled
+PASS fallback HUD records its position on release
+PASS restore HUD position in a fresh context
+PASS locked host HUD ignores status text drags
+PASS drag status text and leave host position storage to POEFixer
+PASS simulated input dispatch (15 checks)

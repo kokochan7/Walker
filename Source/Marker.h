@@ -1,6 +1,7 @@
 #pragma once
 #include "imgui_internal.h"
 #include "Logic.h"
+#include "Hotkeys.h"
 
 // Bounded, zero-growth foreground crosshair primitive (preserves strict no-reallocation
 // safety when drawing directly into the host's active foreground draw list).
@@ -193,18 +194,44 @@ static void drawWorldMarker(ImGuiContext* g,const PublishedFrame& b,const HostAb
     }
 }
 
+// Start ImGui's own move operation so the grab offset, mouse capture and
+// host position tracking work even with title-bar-only movement enabled.
+static void hudGrip(bool interactive){
+    ImGuiWindow* window=ImGui::GetCurrentWindow();
+    const bool movable=interactive&&
+        !((window->Flags|window->RootWindow->Flags)&(ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoMouseInputs));
+    const ImVec2 top=ImGui::GetCursorScreenPos();
+    const float line=ImGui::GetTextLineHeight();
+    const float unit=line/6.f;
+    const bool hovered=movable&&ImGui::IsWindowHovered()&&
+        ImGui::IsMouseHoveringRect(top,{window->Pos.x+window->Size.x,window->Pos.y+window->Size.y});
+    if(hovered&&!ImGui::IsAnyItemActive()&&ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        ImGui::StartMouseMovingWindow(window);
+    const bool moving=ImGui::GetCurrentContext()->MovingWindow==window;
+    if(hovered||moving)ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+    ImU32 color=ImGui::GetColorU32((hovered||moving)?ImGuiCol_Text:ImGuiCol_TextDisabled);
+    auto* draw=ImGui::GetWindowDrawList();
+    for(int y=0;y<3;y++)for(int x=0;x<2;x++){
+        float px=top.x+unit*2*x,py=top.y+unit*(.5f+2*y);
+        draw->AddRectFilled({px,py},{px+unit,py+unit},color);
+    }
+    ImGui::Dummy({unit*3,line});
+    ImGui::SameLine();
+}
+
 // Compact live HUD window using POEFixer 366+ InfoWindow (native gear menu, lock,
 // detachable out-of-game placement, host-persisted position) with plain ImGui fallback.
-static void drawHudWindow(void* pluginToken,const PublishedFrame& b,const HostAbi* h,bool* showHud,bool armed,
+static void drawHudWindow(void* pluginToken,const PublishedFrame& b,const HostAbi* h,WalkerConfig& cfg,bool& fallbackMoving,bool armed,
                           bool running,bool toggleMode,bool toggledOn,bool recentlyDodged,
                           const char* holdReason,const char* runKeyName,const char* moveTag=nullptr){
-    if(!showHud||!*showHud||!h)return;
+    if(!cfg.showHud||!h)return;
     const int flags=ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoNav;
-    bool hostBegan=false,plainBegan=false,visible=false;
+    const bool native=HAS_HOST_TAIL(h,info_window_begin)&&HAS_HOST_TAIL(h,info_window_end);
+    bool visible=false,interactive=true,detached=false;
     uint8_t open8=1;
 
     ImGui::SetNextWindowBgAlpha(0.78f);
-    if(b.sdkHasInfoWindow){
+    if(native){
         InfoWindowDescAbi desc{};
         desc.size_bytes=(uint32_t)sizeof(desc);
         desc.window_id="hud";
@@ -212,20 +239,30 @@ static void drawHudWindow(void* pluginToken,const PublishedFrame& b,const HostAb
         desc.imgui_flags=flags;
         desc.default_x=24.f;
         desc.default_y=120.f;
-        desc.legacy_x=-1.f;
-        desc.legacy_y=-1.f;
+        desc.legacy_x=(float)cfg.hudX;
+        desc.legacy_y=(float)cfg.hudY;
         desc.legacy_collapsed=-1;
         InfoWindowFrameAbi frame{};
         frame.size_bytes=(uint32_t)sizeof(frame);
-        hostBegan=h->info_window_begin(pluginToken,&desc,&open8,&frame)!=0;
-        visible=hostBegan&&frame.visible!=0;
+        if(!h->info_window_begin(pluginToken,&desc,&open8,&frame)){
+            ImGui::GetCurrentContext()->NextWindowData.ClearFlags();
+            return;
+        }
+        visible=frame.visible!=0;
+        interactive=frame.interactive!=0;
+        detached=frame.detached!=0;
     }else{
-        ImGui::SetNextWindowPos({24.f,120.f},ImGuiCond_FirstUseEver);
-        visible=ImGui::Begin("Walker###Walker.hud",showHud,flags);
-        plainBegan=true;
+        if(cfg.hudX>=0&&cfg.hudY>=0){
+            const auto* vp=ImGui::GetMainViewport();
+            float x=clampf((float)cfg.hudX,0.f,vp->WorkSize.x-48.f);
+            float y=clampf((float)cfg.hudY,0.f,vp->WorkSize.y-48.f);
+            ImGui::SetNextWindowPos({vp->WorkPos.x+x,vp->WorkPos.y+y},ImGuiCond_Once);
+        }else ImGui::SetNextWindowPos({24.f,120.f},ImGuiCond_FirstUseEver);
+        visible=ImGui::Begin("Walker###Walker.hud",&cfg.showHud,flags);
     }
 
     if(visible){
+        if(!detached)hudGrip(interactive);
         ImVec4 pillCol=!armed?ImVec4(0.95f,0.35f,0.35f,1.f):
                         recentlyDodged?ImVec4(0.98f,0.85f,0.30f,1.f):
                         (running&&b.intent==4)?ImVec4(0.32f,0.96f,0.88f,1.f):
@@ -269,10 +306,17 @@ static void drawHudWindow(void* pluginToken,const PublishedFrame& b,const HostAb
         }
     }
 
-    if(hostBegan){
+    if(native){
         h->info_window_end(pluginToken);
-        if(open8==0)*showHud=false;
-    }else if(plainBegan){
+        if(open8==0)cfg.showHud=false;
+    }else{
+        bool moving=ImGui::GetCurrentContext()->MovingWindow==ImGui::GetCurrentWindow();
+        if(fallbackMoving&&!moving){
+            ImVec2 pos=ImGui::GetWindowPos(),origin=ImGui::GetMainViewport()->WorkPos;
+            cfg.hudX=high(0,int(pos.x-origin.x));
+            cfg.hudY=high(0,int(pos.y-origin.y));
+        }
+        fallbackMoving=moving;
         ImGui::End();
     }
 }

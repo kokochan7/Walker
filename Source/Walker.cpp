@@ -5,7 +5,7 @@
 #include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="4.0.0";
+static constexpr char version[]="4.0.1";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -490,6 +490,7 @@ struct Walker final : PluginV6 {
     ImGuiContext* gui=nullptr;
     ImGuiContext* settingsGui=nullptr;
     ImGuiContext* overlayGui=nullptr;
+    bool fallbackHudMoving=false;
     char dir[1400]={};
 
     // Host event subscriptions (EventsServiceAbi)
@@ -903,6 +904,7 @@ struct Walker final : PluginV6 {
         b.detectCapabilities();
         bind.load(dir);
         cfg.load(dir);
+        fallbackHudMoving=false;
         applyLogicConfig(cfg);
         capture=0;note=nullptr;holdReason=nullptr;
         lastPickerFrame=0;
@@ -926,7 +928,7 @@ struct Walker final : PluginV6 {
         postReload();
         syncEntityScanFlags();
         if(cfg.backgroundWorker)startWorker();
-        b.logInfo("Walker 4.0.0 enabled");
+        b.logInfo("Walker 4.0.1 enabled");
     }
 
     void OnDisable()override{
@@ -1285,6 +1287,7 @@ struct Walker final : PluginV6 {
         changed|=ImGui::Checkbox("Route on map###mapRoute",&cfg.mapRoute);
         ImGui::SameLine();
         changed|=ImGui::Checkbox("Compact status HUD###showHud",&cfg.showHud);
+        if(cfg.showHud)ImGui::TextDisabled("Drag the grip or status text. Unlock the HUD in the gear menu.");
         endCard();
         ImGui::Spacing();
 
@@ -1990,11 +1993,11 @@ struct Walker final : PluginV6 {
         if(cfg.showHud&&liveSnap.is_attached){
             char runLbl[16]={};
             const char* runTxt=Hotkeys::label(bind.run,runLbl);
-            bool prevHud=cfg.showHud;
+            int oldX=cfg.hudX,oldY=cfg.hudY;
             const char* moveTag=(cfg.inputMode==MoveWasd)?InputDriver::wasdLabel(input.heldWasdMask):nullptr;
             bool recentDodge=(lastDodgeAt>0&&now>=lastDodgeAt&&now-lastDodgeAt<450);
-            drawHudWindow(this,view,b.h,&cfg.showHud,armed,runningNow,cfg.toggleMode,toggledOn,recentDodge,holdReason,runTxt,moveTag);
-            if(prevHud&&!cfg.showHud)SaveSettings();
+            drawHudWindow(this,view,b.h,cfg,fallbackHudMoving,armed,runningNow,cfg.toggleMode,toggledOn,recentDodge,holdReason,runTxt,moveTag);
+            if(!cfg.showHud||cfg.hudX!=oldX||cfg.hudY!=oldY)SaveSettings();
         }
     }
 };
