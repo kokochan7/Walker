@@ -293,6 +293,8 @@ static void drawHudWindow(void* pluginToken,const PublishedFrame& b,const HostAb
 
         if(holdReason&&armed){
             ImGui::TextColored({0.95f,0.75f,0.32f,1.f},"%s",holdReason);
+        }else if(!running&&!toggledOn){
+            ImGui::TextDisabled("Preview only - no input");
         }else if(b.status){
             ImGui::TextUnformatted(b.status);
         }

@@ -103,6 +103,7 @@ static void checkLootCursor(){
 enum Scenario { Boss=1, Close=2, Pack=4, Chest=8, Shrine=16, Loot=32, Enemy=64, Hidden=128, Ritual=256, DeadBoss=512, Phased=1024, NewPhase=2048, Breach=4096, Center=8192, Essence=16384, Blue=32768, Rare=65536, Box=131072, Opened=262144, Hand=524288, Imprisoned=1048576, Released=2097152,
     OtherUnique=4194304, Wave=8388608, ExtraDrop=16777216, Charge=33554432, Detonator=67108864, Side=134217728, Distant=268435456 };
 static int scenario=0;
+static bool besideRoute=false;
 static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
     auto emit=[&](int type,unsigned id,int x,int rarity,const char* path=nullptr){
         ComponentAddressesAbi c{};c.positioned=c.targetable=c.life=1;
@@ -110,6 +111,14 @@ static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
         e.hp_current=e.hp_max=100;e.grid_x=x;e.world_x=x*10;e.grid_y=34;e.world_y=340;
         if((scenario&Side)&&(id==71||id==76||id==86)){e.grid_y=70;e.world_y=700;}
         if((scenario&Distant)&&id==71){e.grid_x=88;e.world_x=880;}
+        if(besideRoute&&(id==71||id==79)){
+            e.grid_x=10;e.world_x=100;
+            e.grid_y=id==71?52:63;e.world_y=e.grid_y*10;
+            if(id==71){
+                e.rarity=1;path="Metadata/Chests/MapChest";c.chest=1;
+                if(scenario&Hidden)c.targetable=0;
+            }
+        }
         if(id==50)e.entity_subtype=PSDK_ENTITY_SUBTYPE_PINNACLE_BOSS;
         if(id==76)c.targetable=0;
         if(id==86&&(scenario&Opened))c.targetable=2;
@@ -153,6 +162,35 @@ static void checkAuto(){
           "route directly to a visible out-of-range boss");
     scenario=Boss|Pack;b.update(1300,true);
     check(b.goalKind==GoalLiveBoss&&!b.hasNearestMonster&&b.intent==2,"skip distant packs beyond the boss");
+    besideRoute=true;
+    scenario=Boss|Chest|Blue;b.update(1301,true);
+    check(b.nInteract==2&&b.interacts[0].hasScreen&&b.interacts[1].hasScreen&&
+          b.interacts[0].directLos&&b.interacts[1].directLos,"both side containers detected on screen and reachable");
+    check(b.intent==3&&b.interactId==71,"select blue Chest 18 cells beside the boss route");
+    scenario|=Hidden;b.update(1302,true);
+    check(b.intent==3&&b.interactId==79&&b.nProbes==2&&b.probes[0].decision&&
+          !strcmp(b.probes[0].decision,"No target data"),"unverifiable Chest does not block reachable Supplies");
+    scenario=Boss|Blue;b.update(1303,true);
+    check(b.intent==3&&b.interactId==79&&b.goalKind==GoalLiveBoss&&!b.interactNeedsRoute,
+          "select blue Supplies 29 cells beside the route without replacing the boss path");
+    InteractCand supply=b.interacts[0];
+    supply.hasScreen=false;
+    check(!b.nearbyChest(supply),"no detour to an off-screen Supplies wagon");
+    supply.hasScreen=true;
+    auto& wall=b.grid.data[45*64+5];
+    unsigned char old=wall;wall=0;
+    check(!b.nearbyChest(supply),"no side stop through a wall");
+    wall=old;
+    b.interactChests=false;b.update(1304,true);
+    check(b.intent==2&&!b.interactId,"respect disabled Chests, Strongboxes and Supplies");
+    b.interactChests=true;b.interactRange=20;b.update(1305,true);
+    check(b.intent==2&&!b.interactId,"nearby chest exception respects configured range");
+    b.interactRange=45;
+    scenario=Boss|Rare;b.update(1306,true);
+    check(b.intent==3&&b.interactId==79,"rare Supplies beside the route");
+    scenario|=Opened;b.update(1307,true);
+    check(b.intent==2&&b.goalKind==GoalLiveBoss&&!b.interactId,"resume boss path after Supplies open");
+    besideRoute=false;
     scenario=Boss|Chest|Breach|Side;b.update(1310,true);
     check(b.nInteract>=2&&b.intent==2&&b.goalKind==GoalLiveBoss,"ignore off-route Breach and chest");
     scenario=Boss|Detonator|Side;b.update(1315,true);
@@ -499,7 +537,7 @@ extern "C" void StartChecks(){
     check(frame.guards.blocks(1070,400)&&!frame.guards.blocks(1400,440),"hideout guard published with clear space outside");
     b.nInteract=2;
     InteractCand prop{};
-    prop.kind=InteractChest;prop.hasScreen=prop.directLos=true;
+    prop.kind=InteractChest;prop.hasScreen=prop.directLos=true;prop.targetable=1;
     prop.p={90,34};
     prop.id=501;prop.x=950;prop.y=410;b.interacts[0]=prop;
     prop.id=502;prop.x=1400;b.interacts[1]=prop;
@@ -596,7 +634,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.2"),"DLL metadata 4.0.2");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.3"),"DLL metadata 4.0.3");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

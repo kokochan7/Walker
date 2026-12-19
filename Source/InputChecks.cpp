@@ -87,6 +87,25 @@ extern "C" void InputChecks(){
     f.intent=3;f.interactKind=InteractEssence;f.targetKnown=false;f.targeted=false;
     tick(9000);tick(9100);tick(9250);
     if(clicks!=2)ExitProcess(15);
+    // Standby can show a selected container but must never move or click.
+    f.interactId=71;f.interactKind=InteractChest;f.targetKnown=f.targeted=true;
+    f.interactDistSq=18*18;f.interactApproachX=600;f.interactApproachY=500;
+    f.hasInteractApproachScreen=true;
+    w->toggledOn=false;
+    int before=steers;
+    tick(9500);
+    if(w->runningNow||w->input.heldWasdMask||steers!=before||clicks!=2)ExitProcess(16);
+    w->toggledOn=true;tick(9600);
+    if(!w->input.heldWasdMask||clicks!=2)ExitProcess(17);
+    f.interactDistSq=12*12;f.targeted=false;
+    tick(9700);tick(9800);
+    if(w->input.heldWasdMask||steers==before||clicks!=2)ExitProcess(18);
+    f.targeted=true;tick(9850);
+    if(clicks!=3)ExitProcess(19);
+    f.interactId=79;tick(10300);
+    if(clicks!=3)ExitProcess(20);
+    tick(10400);
+    if(clicks!=4)ExitProcess(21);
     w->workerRunning=false;
     DestroyPlugin(w);ExitProcess(0);
 }

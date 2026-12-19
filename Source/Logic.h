@@ -411,10 +411,17 @@ struct Logic {
         bool hasChest,hasIcon,hasTgt;
         char pathTail[44];
         char iconTail[24];
+        const char* decision=nullptr; // Static strings only, shared with the diagnostics panel.
     };
     static constexpr int kMaxProbes=6;
     NearbyProbe probes[kMaxProbes]={};
     int nProbes=0;
+
+    void noteProbe(unsigned id,const char* decision){
+        for(int i=0;i<nProbes;++i){
+            if(probes[i].id==id){probes[i].decision=decision;return;}
+        }
+    }
 
     // Cache terrain geometry only. Projection, travel guards, target and
     // chest state are refreshed on every scan.
@@ -1376,6 +1383,10 @@ struct Logic {
                 if(b.nProbes<kMaxProbes||dc<b.probes[kMaxProbes-1].distCells){
                     NearbyProbe np{e->id,e->entity_type,e->entity_subtype,e->entity_state,effRarity,dc,
                                    c->chest!=0,hasIcon,c->targetable!=0,{},{}};
+                    if(e->is_chest_opened)np.decision="Already open";
+                    else if(b.isInteractIgnored(e->id,b.scanNow))np.decision="Retry cooldown";
+                    else if((c->chest||isValuableSubtype||(mf&MetaSupplyContainer))&&
+                            (!b.interactEnabled||!b.interactChests))np.decision="Chest interaction disabled";
                     copyText(np.pathTail,sizeof(np.pathTail),meta.pathTail);
                     copyText(np.iconTail,sizeof(np.iconTail),meta.iconTail);
                     int ins=low(b.nProbes,kMaxProbes-1);
@@ -1734,7 +1745,7 @@ struct Logic {
             if(!a.direct)a.edge=p;
             a.reachable=a.direct||grid.snap(a.edge,20);
         }
-        if(!a.reachable||(!a.direct&&!highVal))return;
+        if(!a.reachable||(!a.direct&&!highVal)){noteProbe(e->id,"No accessible approach");return;}
         Cell approach=a.edge;
         bool directLos=a.direct;
 
@@ -1757,6 +1768,7 @@ struct Logic {
             interacts[i]={e->id,d,approachD,score,kind,rarity,p,approach,sx,sy,hasSafeScreen,
                           highVal,directLos,c->chest,c->shrine,c->targetable,c->transitionable};
             if(nInteract<kMaxInteract)++nInteract;
+            noteProbe(e->id,"Candidate");
         }
     }
 
@@ -2149,6 +2161,15 @@ struct Logic {
         return false;
     }
 
+    // Nearby visible containers can sit beside the path. Use the walkable edge
+    // of a wagon, and never replace the boss route with a path to a side chest.
+    static constexpr int kSideChestRange=32;
+    bool nearbyChest(const InteractCand& t)const{
+        if(t.kind!=InteractChest||!t.hasScreen||!t.directLos)return false;
+        int limit=low(interactRange,hasGoal?kSideChestRange:kInteractClickDist);
+        return t.approachD<=sq(limit)&&grid.clearLine(player,t.approach);
+    }
+
     bool chooseInteract(U64 now,int tierFilter=0){
         interactId=0;
         interactKind=InteractNone;
@@ -2164,12 +2185,16 @@ struct Logic {
             int effD=low(t.d,t.approachD);
             if(!matchesInteractTier(t.kind,effD,tierFilter)||isInteractIgnored(t.id,now))continue;
             // Keep the boss path intact. Reconsider blocked objects when the route reaches their side.
-            if(!onBossRoute(t.p))continue;
-            bool needsRoute=!t.directLos||(effD>kInteractClickDist*kInteractClickDist&&!grid.clearLine(player,t.approach));
-            if(navMode==NavAuto&&needsRoute)continue;
+            bool onRoute=onBossRoute(t.p);
+            if(!onRoute&&!nearbyChest(t)){noteProbe(t.id,"Outside boss route");continue;}
+            bool needsRoute=onRoute&&(!t.directLos||
+                (effD>kInteractClickDist*kInteractClickDist&&!grid.clearLine(player,t.approach)));
+            if(navMode==NavAuto&&needsRoute){noteProbe(t.id,"Blocked approach");continue;}
             bool guarded=guards.suppressed||nearTravelObject(t.p);
             if(guarded&&(t.kind!=InteractChest||!t.chest||!t.targetable||!t.directLos||
-                         !t.hasScreen||t.d>8*8||guards.unmapped||!guards.count))continue;
+                         !t.hasScreen||t.d>8*8||guards.unmapped||!guards.count)){
+                noteProbe(t.id,"Travel object nearby");continue;
+            }
             bool known=false,hovered=false;
 
             // Never walk into an active Ground Effect hazard to open a chest/mechanic.
@@ -2179,7 +2204,7 @@ struct Logic {
                     float safeR=hazards[j].radius+3.f;
                     if((float)dist(t.approach,hazards[j].p)<=safeR*safeR){unsafe=true;break;}
                 }
-                if(unsafe)continue;
+                if(unsafe){noteProbe(t.id,"Ground hazard");continue;}
             }
 
             // Component-level state verification (skip opened chests, used shrines, hidden props).
@@ -2187,7 +2212,7 @@ struct Logic {
             if(t.chest&&h->components.read_chest){
                 ChestAbi ch{};
                 if(h->components.read_chest(t.chest,&ch)&&ch.valid){
-                    if(ch.is_opened)continue;
+                    if(ch.is_opened){noteProbe(t.id,"Already open");continue;}
                     chestConfirmed=true;
                     chestLabelVis=(ch.is_label_visible!=0);
                 }
@@ -2202,24 +2227,30 @@ struct Logic {
             if(!isWalkOverKind(t.kind)&&t.targetable&&h->components.read_targetable){
                 TargetableAbi tg{};
                 if(h->components.read_targetable(t.targetable,&tg)&&tg.valid){
-                    if(tg.hidden_from_player)continue;
+                    if(tg.hidden_from_player){noteProbe(t.id,"Hidden");continue;}
                     known=true;hovered=tg.is_targeted_by_player!=0;
                     bool chestReady=chestConfirmed&&(chestLabelVis||tg.is_highlightable||
                                                      (t.rarity>=1&&effD>kInteractClickDist*kInteractClickDist));
                     bool highlighted=tg.is_highlightable&&(t.kind==InteractChest||t.kind==InteractEssence);
-                    if(!tg.is_targetable&&!chestReady&&!highlighted)continue;
+                    if(!tg.is_targetable&&!chestReady&&!highlighted){noteProbe(t.id,"Not targetable");continue;}
                 }else if(t.kind==InteractChest||t.kind==InteractEssence||(!chestConfirmed&&!shrineConfirmed)){
-                    continue;
+                    noteProbe(t.id,"Target data unavailable");continue;
                 }
             }
+            // A chest without target data cannot pass the final hover check.
+            // Let another container through instead of spending retries on it.
+            if(t.kind==InteractChest&&!known){noteProbe(t.id,"No target data");continue;}
             if(t.kind==InteractSpecial&&!t.chest&&!t.shrine&&t.transitionable&&h->components.read_transitionable){
                 TransitionableAbi tr{};
                 if(h->components.read_transitionable(t.transitionable,&tr)&&tr.valid&&tr.current_state>0)continue;
             }
 
             float sx=t.x,sy=t.y;
-            if(!t.hasScreen&&!projectCell(t.p,sx,sy))continue;
-            if(guards.blocks(sx,sy)||(guarded&&(!known||!chestConfirmed)))continue;
+            if(!t.hasScreen&&!projectCell(t.p,sx,sy)){noteProbe(t.id,"Off screen");continue;}
+            if(guards.blocks(sx,sy)||(guarded&&(!known||!chestConfirmed))){
+                noteProbe(t.id,"Travel guard");continue;
+            }
+            noteProbe(t.id,hovered?"Hover confirmed":"Selected");
             guardedChest=guarded;targetKnown=known;targeted=hovered;
 
             aimX=sx;aimY=sy;aimId=t.id;

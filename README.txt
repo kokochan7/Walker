@@ -1,4 +1,17 @@
-Walker 4.0.2     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 4.0.3     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 4.0.3
+- Auto can stop for visible Chests and Supplies beside the boss route. The
+  walkable edge must be directly reachable within 32 cells or your Interact
+  range, whichever is smaller. The boss path stays active during the stop.
+- Walker skips chests without targeting data so another container can be
+  selected. It still checks the hovered target before clicking and protects
+  portals, hideout entrances and checkpoints.
+- STANDBY now shows that Walker is previewing without sending input. Use your
+  run hotkey to start. Under Diagnostics & SDK Telemetry, nearby objects show
+  selection and skip reasons when available.
+- Simulated checks under Wine covered adjacent blue and rare containers,
+  blocked approaches, resuming the boss route and clicks. Live gameplay is untested.
 
 What's new in 4.0.2
 - Auto heads for the live boss, a known boss room or a boss tile. It fights
@@ -394,7 +407,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 4.0.2 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 4.0.3 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.
