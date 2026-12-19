@@ -1,4 +1,18 @@
-Walker 4.0.3     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 4.0.4     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 4.0.4
+- Auto checks for enabled encounters in every direction. It can detour around
+  obstacles, finish nearby content and return to the boss. It still avoids
+  unexplored destinations and stays in active boss fights.
+- Interact range sets the local search radius (45 cells by default). With
+  Include distant encounters enabled, Walker also considers detected mechanics,
+  valuable chests, Supplies and Shrines up to 150 cells away. Turn it off to
+  limit new stops to Interact range. Existing settings carry over.
+- Breach, Abyss and Delirium proximity triggers can be recognized without a
+  click target. While heading to a boss, the HUD can show why Walker skipped
+  content, including a travel guard, a ground hazard or missing target data.
+- Simulated Windows tests under Wine covered side encounters, route detours,
+  returning to the boss and input safeguards. Live gameplay is untested.
 
 What's new in 4.0.3
 - Auto can stop for visible Chests and Supplies beside the boss route. The
@@ -407,7 +421,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 4.0.3 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 4.0.4 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.

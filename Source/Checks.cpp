@@ -104,6 +104,8 @@ enum Scenario { Boss=1, Close=2, Pack=4, Chest=8, Shrine=16, Loot=32, Enemy=64, 
     OtherUnique=4194304, Wave=8388608, ExtraDrop=16777216, Charge=33554432, Detonator=67108864, Side=134217728, Distant=268435456 };
 static int scenario=0;
 static bool besideRoute=false;
+static const char* extraPath=nullptr;
+static bool proximityOnly=false;
 static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
     auto emit=[&](int type,unsigned id,int x,int rarity,const char* path=nullptr){
         ComponentAddressesAbi c{};c.positioned=c.targetable=c.life=1;
@@ -119,6 +121,10 @@ static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
                 if(scenario&Hidden)c.targetable=0;
             }
         }
+        if(id==90){
+            e.grid_y=75;e.world_y=750;
+            if(proximityOnly)c={};
+        }
         if(id==50)e.entity_subtype=PSDK_ENTITY_SUBTYPE_PINNACLE_BOSS;
         if(id==76)c.targetable=0;
         if(id==86&&(scenario&Opened))c.targetable=2;
@@ -133,11 +139,13 @@ static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
         if(type==PSDK_ENTITY_TYPE_ITEM&&(scenario&Hidden))c.targetable=2;
         visit(&e,&c,ud);
     };
+    if(extraPath)emit(PSDK_ENTITY_TYPE_RENDERABLE,90,10,0,extraPath);
     if(scenario&OtherUnique)emit(PSDK_ENTITY_TYPE_MONSTER,82,24,3,"Metadata/Monsters/OtherUnique");
     if(scenario&Wave)emit(PSDK_ENTITY_TYPE_MONSTER,83,24,0,"Metadata/Monsters/Breach/Warrior");
     if(scenario&ExtraDrop)emit(PSDK_ENTITY_TYPE_ITEM,84,21,0);
     if(scenario&Charge)emit(PSDK_ENTITY_TYPE_RENDERABLE,85,21,0,"Metadata/Expedition/PlacedExplosive");
     if(scenario&Detonator)emit(PSDK_ENTITY_TYPE_OTHER_IMPORTANT,86,21,0,"Metadata/Expedition/Detonator");
+    if((scenario&Detonator)&&(scenario&Side))emit(PSDK_ENTITY_TYPE_EXPEDITION_MARKER,87,35,0);
     if(scenario&(Imprisoned|Released))emit(PSDK_ENTITY_TYPE_MONSTER,81,19,2);
     if(scenario&Breach)emit(PSDK_ENTITY_TYPE_RENDERABLE,76,(scenario&Center)?12:19,0,"Metadata/Breach/BreachStarter");
     if(scenario&Essence)emit(PSDK_ENTITY_TYPE_OTHER_IMPORTANT,77,17,0,"Metadata/Essence/Monolith");
@@ -162,6 +170,9 @@ static void checkAuto(){
           "route directly to a visible out-of-range boss");
     scenario=Boss|Pack;b.update(1300,true);
     check(b.goalKind==GoalLiveBoss&&!b.hasNearestMonster&&b.intent==2,"skip distant packs beyond the boss");
+    scenario=Boss|Breach|Side;b.update(1300,true);
+    check(b.nInteract&&b.interacts[0].directLos,"detect a reachable Breach 36 cells beside the path");
+    check(b.intent==3&&b.interactKind==InteractBreach,"Auto takes the side Breach while a boss is known");
     besideRoute=true;
     scenario=Boss|Chest|Blue;b.update(1301,true);
     check(b.nInteract==2&&b.interacts[0].hasScreen&&b.interacts[1].hasScreen&&
@@ -173,33 +184,49 @@ static void checkAuto(){
     scenario=Boss|Blue;b.update(1303,true);
     check(b.intent==3&&b.interactId==79&&b.goalKind==GoalLiveBoss&&!b.interactNeedsRoute,
           "select blue Supplies 29 cells beside the route without replacing the boss path");
-    InteractCand supply=b.interacts[0];
-    supply.hasScreen=false;
-    check(!b.nearbyChest(supply),"no detour to an off-screen Supplies wagon");
-    supply.hasScreen=true;
     auto& wall=b.grid.data[45*64+5];
-    unsigned char old=wall;wall=0;
-    check(!b.nearbyChest(supply),"no side stop through a wall");
-    wall=old;
+    auto& wall2=b.grid.data[46*64+5];
+    wall=wall2=0;b.approaches[79%32]={};
+    b.update(1303,true);
+    check(b.intent==3&&b.interactId==79&&b.interactNeedsRoute&&b.hasInteractApproachScreen&&
+          b.route->state==2&&b.goalKind==GoalInteract,"route around an obstacle for side Supplies");
+    unsigned generation=b.route->gen;
+    b.update(1303,true);
+    check(b.intent==3&&b.route->gen==generation,"boss scan preserves the existing encounter route");
+    wall=wall2=0x11;b.approaches[79%32]={};
     b.interactChests=false;b.update(1304,true);
     check(b.intent==2&&!b.interactId,"respect disabled Chests, Strongboxes and Supplies");
-    b.interactChests=true;b.interactRange=20;b.update(1305,true);
-    check(b.intent==2&&!b.interactId,"nearby chest exception respects configured range");
-    b.interactRange=45;
+    b.interactChests=true;b.interactScreenRare=false;b.interactRange=20;b.update(1305,true);
+    check(b.intent==2&&!b.interactId,"interaction range applies in every direction");
+    b.interactRange=45;b.interactScreenRare=true;
     scenario=Boss|Rare;b.update(1306,true);
     check(b.intent==3&&b.interactId==79,"rare Supplies beside the route");
     scenario|=Opened;b.update(1307,true);
     check(b.intent==2&&b.goalKind==GoalLiveBoss&&!b.interactId,"resume boss path after Supplies open");
     besideRoute=false;
     scenario=Boss|Chest|Breach|Side;b.update(1310,true);
-    check(b.nInteract>=2&&b.intent==2&&b.goalKind==GoalLiveBoss,"ignore off-route Breach and chest");
-    scenario=Boss|Detonator|Side;b.update(1315,true);
-    check(b.hasExpDetonator&&!b.onBossRoute(b.expDetonatorPos)&&b.intent==2,
-          "off-route Expedition does not interrupt navigation");
+    check(b.nInteract>=2&&b.intent==3&&b.interactKind==InteractBreach,"side Breach before nearby chest");
+    b.guards.suppressInteractions(1310);
+    b.update(1311,true);
+    PublishedFrame skipped{};
+    fillPublishedFrame(b,skipped,1,0,1311);
+    check(skipped.intent==2&&skipped.contentSkip&&!strcmp(skipped.contentSkip,"Travel object nearby"),
+          "travel protection blocks side content and publishes the HUD reason");
+    b.guards.resumeAt=0;
+    scenario=Boss|Detonator|Side|Chest|Distant;b.update(1315,true);
+    check(b.intent==5&&b.expAction==1&&!b.contentSkip,"start side Expedition before a distant chest and clear old skip reason");
     scenario=Boss|Chest|Distant;b.update(1320,true);
-    check(b.intent==2&&b.goalKind==GoalLiveBoss,"distant rare chest cannot redirect Auto");
-    scenario=Boss|Chest|Side|Ritual;b.update(1330,true);
-    check(b.intent==3&&b.interactId==75,"skip a side chest and take the Ritual on the path");
+    check(b.intent==3&&b.interactId==71,"distant detection reaches a valuable chest beyond 60 cells");
+    scenario|=Ritual;b.update(1321,true);
+    check(b.intent==3&&b.interactId==75,"nearby Ritual before a distant chest");
+    b.interactScreenRare=false;
+    scenario=Boss|Chest|Distant;b.update(1322,true);
+    check(b.intent==2&&b.goalKind==GoalLiveBoss,"disabled distant detection respects interaction range");
+    b.interactRange=90;b.update(1323,true);
+    check(b.intent==3&&b.interactId==71,"configured range above 60 cells works without distant detection");
+    b.interactRange=45;b.interactScreenRare=true;
+    scenario=Boss|Chest|Side;b.update(1330,true);
+    check(b.intent==3&&b.interactId==71,"side chest beyond the old 32-cell cutoff");
     scenario=Boss|Breach;b.update(1340,true);
     check(b.intent==3&&b.interactKind==InteractBreach,"approach Breach on the boss route");
     scenario=Boss;b.update(1350,true);
@@ -260,12 +287,32 @@ static void checkAuto(){
     scenario=Pack;
     b.update(6300,true);
     check(b.goalKind==GoalAreaRoom&&b.intent==2,"head for known boss room despite loaded packs");
+    scenario=0;
+    struct Encounter {const char* path;int kind;const char* label;};
+    Encounter stops[]={
+        {"Metadata/Delirium/Mirror",InteractDelirium,"side Delirium mirror without Targetable"},
+        {"Metadata/Abyss/Crack",InteractWalkOver,"side Abyss crack without Targetable"},
+        {"Metadata/Breach/BreachStarter",InteractBreach,"side Breach without Targetable"},
+        {"Metadata/Essence/Monolith",InteractEssence,"side Essence with boss room known"},
+        {"Metadata/Ritual/Altar",InteractMechanic,"side Ritual with boss room known"},
+        {"Metadata/Incursion/Device",InteractMechanic,"side Incursion with boss room known"},
+        {"Metadata/League/Strongbox",InteractChest,"side Strongbox with boss room known"}
+    };
+    U64 t=6301;
+    for(const auto& stop:stops){
+        extraPath=stop.path;proximityOnly=isWalkOverKind(stop.kind);
+        b.update(t++,true);
+        check(b.intent==3&&b.interactKind==stop.kind&&b.interactId==90,stop.label);
+    }
+    extraPath=nullptr;proximityOnly=false;
+    b.update(6340,true);
+    check(b.goalKind==GoalAreaRoom&&b.intent==2,"resume the boss room route after side content");
     b.candCount=0;b.addCandidate({103,34},GoalTile);
     scenario=Ritual;b.update(6350,true);
     check(b.goalKind==GoalTile&&b.intent==3&&b.interactId==75,"visit content on a boss tile route");
     b.snap.player.grid_x=50;b.snap.player.world_x=500;
     b.update(6375,true);
-    check(b.intent==2&&b.goalKind==GoalTile&&!b.onBossRoute({30,34}),"do not double back for a passed Ritual");
+    check(b.intent==3&&b.interactId==75,"a nearby unactivated Ritual is eligible behind the player");
     b.snap.player.grid_x=10;b.snap.player.world_x=100;
     scenario=0;b.update(6400,true);
     check(b.goalKind==GoalTile&&b.intent==2,"continue toward the boss tile after a stop");
@@ -393,7 +440,9 @@ static void checkAuto(){
     b.expeditionInput(-1,98000);
     check(!b.expPlanPlaced&&!b.expDetonated&&b.expBlockedUntil>98000,"blocked Expedition defers without false success");
     scenario=Pack|Chest|Side;b.update(98100,true);
-    check(!b.hasGoal&&!b.intent&&!b.route->state,"unknown boss location does not trigger distant travel");
+    check(!b.hasGoal&&b.intent==3&&b.interactId==71,"handle nearby content without a boss location");
+    scenario=Pack;b.update(98150,true);
+    check(!b.hasGoal&&!b.intent&&!b.route->state,"no exploration or pack chase after content");
     b.navMode=NavClear;
     scenario=Pack;b.update(98200,true);
     check(b.goalKind==GoalMonster&&b.hasDensePack&&b.intent==2,"Clear Monsters retains loaded pack navigation");
@@ -622,9 +671,6 @@ extern "C" void StartChecks(){
     b.route->begin({10,34},{103,34});
     for(int i=0;i<1000&&b.route->state==1;i++)b.route->advance(b.grid,100);
     Cell step{};check(b.route->step(b.grid,{10,34},24,step)&&step.x<30&&step.y>34,"A* detour and clear next waypoint");
-    b.player={10,34};b.goal={103,34};b.hasGoal=true;b.goalKind=GoalTile;
-    check(b.onBossRoute({13,71})&&!b.onBossRoute({55,34}),
-          "match encounters along the A* bend instead of across the wall");
     for(int y=120;y<128;y++)b.grid.data[y*64+15]=0x10;
     b.grid.buildCoarse();
     b.route->begin(b.grid,{10,34},{103,34});b.route->advance(b.grid,20000);
@@ -634,7 +680,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.3"),"DLL metadata 4.0.3");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.4"),"DLL metadata 4.0.4");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

@@ -423,6 +423,11 @@ struct Logic {
         }
     }
 
+    void skipContent(unsigned id,const char* reason){
+        if(!contentSkip)contentSkip=reason;
+        noteProbe(id,reason);
+    }
+
     // Cache terrain geometry only. Projection, travel guards, target and
     // chest state are refreshed on every scan.
     struct Approach {
@@ -433,6 +438,7 @@ struct Logic {
     Approach approaches[32]{};
     InteractCand interacts[kMaxInteract]={};
     int nInteract=0;
+    const char* contentSkip=nullptr;
     InteractRecord interactRecs[kMaxInteractRec]={};
     U64 scanNow=0;
     unsigned interactId=0;
@@ -1219,6 +1225,9 @@ struct Logic {
         if(isCheckpointPath(iconBuf))m.flags|=MetaCheckpoint;
         if(supplyContainer(iconBuf))m.flags|=MetaSupplyContainer;
         if(isBreachWalkPath(iconBuf))m.flags|=MetaBreachWalk;
+        if(isDeliriumMirrorPath(iconBuf))m.flags|=MetaDeliriumMirror;
+        if(isAbyssWalkPath(iconBuf))m.flags|=MetaAbyssWalk;
+        if(isRitualPath(iconBuf))m.flags|=MetaRitual;
         if(isEssencePath(iconBuf)&&!containsCI(iconBuf,"reward"))m.flags|=MetaEssence;
         if(isLeagueSupplyPath(iconBuf))m.flags|=MetaLeagueSupply;
         if(isExcludedMinimapIcon(iconBuf))m.flags|=MetaExcludedMinimapIcon;
@@ -1338,17 +1347,17 @@ struct Logic {
             bool allowState=(e->entity_state!=PSDK_ENTITY_STATE_USELESS)||isChestOrShrine||hasIcon||isValuable;
             bool anyMechanicOn=(b.mechEssence||b.mechExpedition||b.mechBreach||b.mechRitual||
                                 b.mechDelirium||b.mechAbyss||b.mechIncursion);
-            bool isHighValueCand=isInteractType&&
-                ((e->entity_type==PSDK_ENTITY_TYPE_SHRINE||(c&&c->shrine))||
-                 isValuable||hasIcon||anyMechanicOn);
-            bool inRange=(d<=b.interactRange*b.interactRange);
-            bool allowDistantHighVal=(!inRange&&b.interactScreenRare&&isHighValueCand&&d<=150*150);
+            bool inRange=d<=sq(b.interactRange);
+            bool scanContent=inRange||(b.interactScreenRare&&d<=150*150);
+            // Proximity triggers can lack a Targetable and a minimap icon.
+            bool scanTrigger=scanContent&&isInteractType&&!blockedType&&!isChestOrShrine&&
+                             (b.mechBreach||b.mechAbyss||b.mechDelirium);
             bool wantInteract=(b.interactEnabled||anyMechanicOn)&&!blockedType&&isInteractType&&allowSleep&&allowState&&
                               c&&(c->targetable||c->chest||c->shrine||hasIcon)&&
-                              e->id&&(inRange||allowDistantHighVal)&&
+                              e->id&&scanContent&&
                               !b.isInteractIgnored(e->id,b.scanNow);
 
-            if(e->path_addr&&(needsClickGuardScan||wantHazard||wantInteract||wantProbe||wantExpDet)){
+            if(e->path_addr&&(needsClickGuardScan||wantHazard||wantInteract||wantProbe||wantExpDet||scanTrigger)){
                 if(meta.flags&MetaPathChecked){
                     ++b.metaCacheHits;
                 }else{
@@ -1402,7 +1411,7 @@ struct Logic {
             // A transition can be identified only by its terrain asset, even
             // when the entity path and minimap row are generic or unreadable.
             bool protectedObject=transition||(mf&(MetaCheckpoint|MetaPortal));
-            if(!protectedObject&&e->tgt_path_addr&&(wantInteract||wantExpDet||d<=45*45)){
+            if(!protectedObject&&e->tgt_path_addr&&(wantInteract||wantExpDet||scanTrigger||d<=45*45)){
                 if(meta.terrainPathAddr!=e->tgt_path_addr){
                     char tgt[512]={};
                     if(b.readStr(e->tgt_path_addr,tgt,sizeof(tgt))){
@@ -1481,14 +1490,18 @@ struct Logic {
             }
 
             // 3. Nearby & memory-known world interactables & Endgame Mechanics (NO Vases/Pots/Urns/Breakables!).
-            // Breach starters can be pure proximity triggers without a Targetable.
-            bool starter=b.mechBreach&&(mf&MetaBreachWalk)&&!isChestOrShrine&&!isValuableSubtype&&
-                         !blockedType&&isInteractType&&e->id&&(inRange||(b.interactScreenRare&&d<=150*150))&&
-                         !b.isInteractIgnored(e->id,b.scanNow);
-            if(starter){
-                ComponentAddressesAbi empty{};
-                b.tryAddInteract(e,c?c:&empty,p,d,inRange,InteractBreach,true);
-                return 1;
+            // Walk-over encounters do not need a click target. Keep travel and
+            // chest exclusions even if the path contains a mechanic name.
+            if(scanTrigger&&e->id&&!isValuableSubtype&&
+               !(mf&(MetaExcludedBase|MetaExcludedIconHard|MetaHardBreakable|MetaAbyssChest))){
+                int trigger=b.mechBreach&&(mf&MetaBreachWalk)?InteractBreach:
+                            b.mechDelirium&&(mf&MetaDeliriumMirror)?InteractDelirium:
+                            b.mechAbyss&&(mf&MetaAbyssWalk)?InteractWalkOver:InteractNone;
+                if(trigger!=InteractNone&&!b.isInteractIgnored(e->id,b.scanNow)){
+                    ComponentAddressesAbi empty{};
+                    b.tryAddInteract(e,c?c:&empty,p,d,inRange,trigger,true);
+                    return 1;
+                }
             }
             if(wantInteract){
                 if(hasPath&&((mf&MetaExcludedBase)||
@@ -1501,10 +1514,6 @@ struct Logic {
                 // --- Endgame Mechanics first ---
                 if(b.mechEssence&&(mf&MetaEssence)&&!isChestOrShrine&&!isValuableSubtype&&c->targetable){
                     kind=InteractEssence;highVal=true;
-                }else if(b.mechDelirium&&(mf&MetaDeliriumMirror)){
-                    kind=InteractDelirium;highVal=true;
-                }else if(b.mechAbyss&&(mf&MetaAbyssWalk)){
-                    kind=InteractWalkOver;highVal=true;
                 }else if(b.mechAbyss&&(mf&MetaAbyssChest)){
                     if(!e->is_chest_opened){kind=InteractChest;highVal=true;}
                 }else if(b.mechRitual&&(mf&MetaRitual)&&c->targetable){
@@ -1718,7 +1727,6 @@ struct Logic {
     }
 
     void tryAddInteract(const EntityInfoAbi* e,const ComponentAddressesAbi* c,Cell p,int d,bool inRange,int kind,bool highVal,int rarity=0){
-        if(navMode==NavAuto&&d>kAutoContentRange*kAutoContentRange)return;
         float sx=0,sy=0;
         // Aim at the model body. Retry lower and higher when an object remains unopened.
         int attempt=(kind==InteractChest||kind==InteractEssence)?interactAttempts(e->id,scanNow):0;
@@ -1745,7 +1753,7 @@ struct Logic {
             if(!a.direct)a.edge=p;
             a.reachable=a.direct||grid.snap(a.edge,20);
         }
-        if(!a.reachable||(!a.direct&&!highVal)){noteProbe(e->id,"No accessible approach");return;}
+        if(!a.reachable){skipContent(e->id,"No accessible approach");return;}
         Cell approach=a.edge;
         bool directLos=a.direct;
 
@@ -2122,6 +2130,7 @@ struct Logic {
         return true;
     }
 
+    static constexpr int kDistantContent=9;
     static bool matchesInteractTier(int kind,int effD,int tierFilter){
         if(tierFilter==0)return true;
         int t2Sq=kTier2Range*kTier2Range;
@@ -2142,34 +2151,6 @@ struct Logic {
         return false;
     }
 
-    // Compare with the next stretch of the walkable boss path, including bends.
-    // Index decreases toward the boss. A point behind us must already be in reach.
-    static constexpr int kAutoContentRange=60;
-    bool onBossRoute(Cell p)const{
-        if(navMode!=NavAuto)return true;
-        int d=dist(player,p);
-        if(!hasGoal)return d<=kInteractClickDist*kInteractClickDist;
-        if(d<=12*12)return true;
-        if(d>kAutoContentRange*kAutoContentRange||route->state!=2)return false;
-        int end=high(0,route->index-kAutoContentRange);
-        for(int i=route->index-1;i>=end;--i){
-            Cell step=route->pathCell(i);
-            if(dist(player,step)>kAutoContentRange*kAutoContentRange)break;
-            int offset=dist(step,p);
-            if(offset<=16*16&&offset<d)return true;
-        }
-        return false;
-    }
-
-    // Nearby visible containers can sit beside the path. Use the walkable edge
-    // of a wagon, and never replace the boss route with a path to a side chest.
-    static constexpr int kSideChestRange=32;
-    bool nearbyChest(const InteractCand& t)const{
-        if(t.kind!=InteractChest||!t.hasScreen||!t.directLos)return false;
-        int limit=low(interactRange,hasGoal?kSideChestRange:kInteractClickDist);
-        return t.approachD<=sq(limit)&&grid.clearLine(player,t.approach);
-    }
-
     bool chooseInteract(U64 now,int tierFilter=0){
         interactId=0;
         interactKind=InteractNone;
@@ -2183,17 +2164,19 @@ struct Logic {
         for(int i=0;i<nInteract;++i){
             const InteractCand& t=interacts[i];
             int effD=low(t.d,t.approachD);
-            if(!matchesInteractTier(t.kind,effD,tierFilter)||isInteractIgnored(t.id,now))continue;
-            // Keep the boss path intact. Reconsider blocked objects when the route reaches their side.
-            bool onRoute=onBossRoute(t.p);
-            if(!onRoute&&!nearbyChest(t)){noteProbe(t.id,"Outside boss route");continue;}
-            bool needsRoute=onRoute&&(!t.directLos||
-                (effD>kInteractClickDist*kInteractClickDist&&!grid.clearLine(player,t.approach)));
-            if(navMode==NavAuto&&needsRoute){noteProbe(t.id,"Blocked approach");continue;}
+            // Auto handles local encounters before distant high-value targets.
+            // A boss path is never required to qualify an interaction.
+            bool distant=navMode==NavAuto&&t.d>sq(interactRange);
+            if(tierFilter==kDistantContent){
+                if(!distant)continue;
+            }else if((distant&&tierFilter!=0)||!matchesInteractTier(t.kind,effD,tierFilter))continue;
+            if(isInteractIgnored(t.id,now))continue;
+            bool needsRoute=!t.directLos||
+                (effD>kInteractClickDist*kInteractClickDist&&!grid.clearLine(player,t.approach));
             bool guarded=guards.suppressed||nearTravelObject(t.p);
             if(guarded&&(t.kind!=InteractChest||!t.chest||!t.targetable||!t.directLos||
                          !t.hasScreen||t.d>8*8||guards.unmapped||!guards.count)){
-                noteProbe(t.id,"Travel object nearby");continue;
+                skipContent(t.id,"Travel object nearby");continue;
             }
             bool known=false,hovered=false;
 
@@ -2204,7 +2187,7 @@ struct Logic {
                     float safeR=hazards[j].radius+3.f;
                     if((float)dist(t.approach,hazards[j].p)<=safeR*safeR){unsafe=true;break;}
                 }
-                if(unsafe){noteProbe(t.id,"Ground hazard");continue;}
+                if(unsafe){skipContent(t.id,"Ground hazard");continue;}
             }
 
             // Component-level state verification (skip opened chests, used shrines, hidden props).
@@ -2212,7 +2195,7 @@ struct Logic {
             if(t.chest&&h->components.read_chest){
                 ChestAbi ch{};
                 if(h->components.read_chest(t.chest,&ch)&&ch.valid){
-                    if(ch.is_opened){noteProbe(t.id,"Already open");continue;}
+                    if(ch.is_opened){skipContent(t.id,"Already open");continue;}
                     chestConfirmed=true;
                     chestLabelVis=(ch.is_label_visible!=0);
                 }
@@ -2227,28 +2210,28 @@ struct Logic {
             if(!isWalkOverKind(t.kind)&&t.targetable&&h->components.read_targetable){
                 TargetableAbi tg{};
                 if(h->components.read_targetable(t.targetable,&tg)&&tg.valid){
-                    if(tg.hidden_from_player){noteProbe(t.id,"Hidden");continue;}
+                    if(tg.hidden_from_player){skipContent(t.id,"Hidden");continue;}
                     known=true;hovered=tg.is_targeted_by_player!=0;
                     bool chestReady=chestConfirmed&&(chestLabelVis||tg.is_highlightable||
                                                      (t.rarity>=1&&effD>kInteractClickDist*kInteractClickDist));
                     bool highlighted=tg.is_highlightable&&(t.kind==InteractChest||t.kind==InteractEssence);
-                    if(!tg.is_targetable&&!chestReady&&!highlighted){noteProbe(t.id,"Not targetable");continue;}
+                    if(!tg.is_targetable&&!chestReady&&!highlighted){skipContent(t.id,"Not targetable");continue;}
                 }else if(t.kind==InteractChest||t.kind==InteractEssence||(!chestConfirmed&&!shrineConfirmed)){
-                    noteProbe(t.id,"Target data unavailable");continue;
+                    skipContent(t.id,"Target data unavailable");continue;
                 }
             }
             // A chest without target data cannot pass the final hover check.
             // Let another container through instead of spending retries on it.
-            if(t.kind==InteractChest&&!known){noteProbe(t.id,"No target data");continue;}
+            if(t.kind==InteractChest&&!known){skipContent(t.id,"No target data");continue;}
             if(t.kind==InteractSpecial&&!t.chest&&!t.shrine&&t.transitionable&&h->components.read_transitionable){
                 TransitionableAbi tr{};
                 if(h->components.read_transitionable(t.transitionable,&tr)&&tr.valid&&tr.current_state>0)continue;
             }
 
             float sx=t.x,sy=t.y;
-            if(!t.hasScreen&&!projectCell(t.p,sx,sy)){noteProbe(t.id,"Off screen");continue;}
+            if(!t.hasScreen&&!projectCell(t.p,sx,sy)){skipContent(t.id,"Off screen");continue;}
             if(guards.blocks(sx,sy)||(guarded&&(!known||!chestConfirmed))){
-                noteProbe(t.id,"Travel guard");continue;
+                skipContent(t.id,"Travel guard");continue;
             }
             noteProbe(t.id,hovered?"Hover confirmed":"Selected");
             guardedChest=guarded;targetKnown=known;targeted=hovered;
@@ -2288,6 +2271,7 @@ struct Logic {
             if(route->state!=2){
                 if(route->state<0){
                     // Behind a sealed dungeon wall or impassable barrier: blacklist cleanly!
+                    skipContent(interactId,"Unreachable");
                     ignoreInteract(interactId,now,15000);
                     route->reset();
                 }
@@ -2803,7 +2787,7 @@ struct Logic {
             case GoalAreaRoom:   return "Boss room";
             case GoalTile:       return "Boss tile";
             case GoalMonster:    return "Monster pack";
-            case GoalInteract:   return "Chest / Supplies";
+            case GoalInteract:   return "Map content";
             default:             return "None";
         }
     }
@@ -2912,8 +2896,8 @@ struct Logic {
             }
             return false;
         }
-        // Only start an Expedition on the route. Finish a chain already underway.
-        if(!expPlanPlaced&&!expPlanReady&&!onBossRoute(expDetonatorPos))return false;
+        if(navMode==NavAuto&&!expPlanPlaced&&!expPlanReady&&!interactScreenRare&&
+           dist(player,expDetonatorPos)>sq(interactRange))return false;
         if(!expPlanReady&&scanNow<expPlanRetryAt)return false;
         if(!expPlanReady||(expPlanPlaced==0&&nExpNodes>expPlanNodeCount)){
             expPlanReady=false;
@@ -2953,6 +2937,7 @@ struct Logic {
     }
 
     void update(U64 now,bool running=false){
+        contentSkip=nullptr;
         intent=0;aimId=0;expAction=0;
         if(!h)return;
 
@@ -3120,12 +3105,8 @@ struct Logic {
         const bool autoRoute=navMode==NavAuto&&!holdingPit&&!doingBreach&&!expPending;
         if(autoRoute){
             updateVisitedCandidates();
-            selectBossGoal();
-            if(hasGoal){
-                // Sync an existing path before checking content. A new path starts at the player.
-                if((nInteract||hasExpDetonator)&&route->state==2&&!route->syncProgress(player))route->reset();
-                advanceRoute(running);
-            }
+            // Never reset a multi-scan search for an encounter on the next boss scan.
+            if(goalKind!=GoalInteract)selectBossGoal();
         }
         if(!holdingPit&&!doingBreach&&!expPending&&navMode!=NavCombatOnly&&tryEnterInteract(now,2))return;
 
@@ -3161,16 +3142,20 @@ struct Logic {
 
             // Tier 6: Wave-Spawning Mechanics — Breach / Abyss -> Essence -> Ritual / Incursion -> Expedition.
             if(tryEnterInteract(now,6))return;
+            bool localExpedition=hasExpDetonator&&(expPlanPlaced||dist(player,expDetonatorPos)<=sq(interactRange));
+            if(autoRoute&&!localExpedition&&tryEnterInteract(now,kDistantContent))return;
             if(prepareExpeditionStep()){
                 intent=5;
                 status=(expAction==1)?"Expedition: placing optimal charge":"Expedition: detonating charges";
                 return;
             }
 
+            if(autoRoute&&localExpedition&&tryEnterInteract(now,kDistantContent))return;
             if(navMode==NavBossOnly){
                 updateVisitedCandidates();
                 selectBossGoal();
             }else if(navMode==NavClear)selectClearGoal();
+            else if(autoRoute&&(goalKind==GoalInteract||!hasGoal))selectBossGoal();
         }
 
         if(autoRoute&&deferBoss){
@@ -3187,7 +3172,7 @@ struct Logic {
             return;
         }
 
-        if(!autoRoute)advanceRoute(running);
+        advanceRoute(running);
         if(route->state<0){
             if(goalKind==GoalMonster){
                 grid.markAvoided(goal);
@@ -3304,6 +3289,7 @@ struct PublishedFrame {
     bool lootWaitActive=false;
 
     int nInteract=0;
+    const char* contentSkip=nullptr;
     unsigned interactId=0;
     int interactKind=InteractNone;
     int interactDistSq=0;
@@ -3367,7 +3353,7 @@ struct PublishedFrame {
             case GoalAreaRoom:   return "Boss room";
             case GoalTile:       return "Boss tile";
             case GoalMonster:    return "Monster pack";
-            case GoalInteract:   return "Chest / Supplies";
+            case GoalInteract:   return "Map content";
             default:             return "None";
         }
     }
@@ -3433,6 +3419,7 @@ static inline void fillPublishedFrame(const Logic& b,PublishedFrame& out,uint64_
     out.lootWaitActive=b.lootWaitActive;
 
     out.nInteract=b.nInteract;
+    out.contentSkip=b.contentSkip;
     out.interactId=b.interactId;
     out.interactKind=b.interactKind;
     out.interactDistSq=b.interactDistSq;

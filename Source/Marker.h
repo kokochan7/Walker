@@ -298,6 +298,10 @@ static void drawHudWindow(void* pluginToken,const PublishedFrame& b,const HostAb
         }else if(b.status){
             ImGui::TextUnformatted(b.status);
         }
+        if(running&&b.intent==2&&b.contentSkip&&
+           (b.goalKind==GoalAreaRoom||b.goalKind==GoalTile||b.goalKind==GoalLiveBoss)){
+            ImGui::TextColored({0.95f,0.75f,0.32f,1.f},"Skipped content - %s",b.contentSkip);
+        }
         if(b.inMap&&b.hasGoal){
             int cellDist=(int)sqrtf((float)dist(b.player,b.goal));
             ImGui::TextDisabled("%s (%d cells)",b.goalLabel(),cellDist);

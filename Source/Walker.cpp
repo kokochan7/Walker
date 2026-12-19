@@ -5,7 +5,7 @@
 #include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="4.0.3";
+static constexpr char version[]="4.0.4";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -928,7 +928,7 @@ struct Walker final : PluginV6 {
         postReload();
         syncEntityScanFlags();
         if(cfg.backgroundWorker)startWorker();
-        b.logInfo("Walker 4.0.3 enabled");
+        b.logInfo("Walker 4.0.4 enabled");
     }
 
     void OnDisable()override{
@@ -1197,9 +1197,9 @@ struct Walker final : PluginV6 {
         ImGui::TextColored({.38f,.91f,.75f,1},"Auto-Interact (Shrines within 35 cells, Supplies, Chests and Effigies)");
         ImGui::Separator();
         changed|=ImGui::Checkbox("Auto-interact with nearby objects when in range###interactOn",&cfg.interactEnabled);
+        changed|=ImGui::SliderInt("Interact range###interactRange",&cfg.interactRange,10,150,"%d cells");
+        changed|=ImGui::Checkbox("Include distant encounters, valuable chests, Supplies and Shrines (up to 150 cells)###intScreenRare",&cfg.interactScreenRare);
         if(cfg.interactEnabled){
-            changed|=ImGui::SliderInt("Interact range###interactRange",&cfg.interactRange,10,150,"%d cells");
-            changed|=ImGui::Checkbox("Auto-detect distant Magic/Rare Chests, Supplies & Shrines from memory (up to 150c)###intScreenRare",&cfg.interactScreenRare);
             changed|=ImGui::Checkbox("Shrines###intShrine",&cfg.interactShrines);
             ImGui::SameLine(0.f,16.f);
             changed|=ImGui::Checkbox("Chests, Strongboxes & Supplies###intChest",&cfg.interactChests);
@@ -1265,7 +1265,7 @@ struct Walker final : PluginV6 {
         }
         const char* modes="Auto (Boss route with map content)\0Boss Rush Only\0Clear Monsters\0Combat Assist Only\0";
         changed|=ImGui::Combo("Navigation mode###navMode",&cfg.navMode,modes);
-        if(cfg.navMode==NavAuto)ImGui::TextDisabled("Stops for content along the boss route. Waits if no boss location is known.");
+        if(cfg.navMode==NavAuto)ImGui::TextDisabled("Handles nearby content in any direction, then resumes the boss route.");
         changed|=ImGui::SliderInt("Path look ahead###look",&cfg.look,8,48,"%d cells");
         changed|=ImGui::Checkbox("Restrict to endgame maps only (Map*)###endgameOnly",&cfg.endgameOnly);
         if(ImGui::Checkbox("Background scan worker thread (offload scanning & A* from render FPS)###bgWorker",&cfg.backgroundWorker)){
