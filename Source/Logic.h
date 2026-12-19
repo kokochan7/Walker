@@ -103,9 +103,9 @@ struct SkillBarSlot {
 };
 
 enum NavMode : int {
-    NavAuto = 0,         // Map mechanics, packs and exploration before boss
+    NavAuto = 0,         // Boss route with nearby encounters
     NavBossOnly = 1,     // Boss/Room/Tile only
-    NavClearExplore = 2, // Monsters -> Unexplored Frontier
+    NavClear = 2,        // Clear loaded monsters
     NavCombatOnly = 3,   // Combat casting only (no walking)
 };
 
@@ -115,7 +115,6 @@ enum GoalKind : int {
     GoalAreaRoom = 3,
     GoalTile = 4,
     GoalMonster = 5,
-    GoalFrontier = 6,
     GoalInteract = 7,
 };
 
@@ -533,7 +532,7 @@ struct Logic {
     float aimVelX=0,aimVelY=0;
     U64 prevAimAt=0;
     bool aimLeadApplied=false;
-    // 0 idle, 1 combat, 2 exploration/evasion, 3 interact/mechanic, 4 looting (Pick My Loot), 5 expedition
+    // 0 idle, 1 combat, 2 navigation/evasion, 3 interact/mechanic, 4 looting (Pick My Loot), 5 expedition
     int intent=0;
     float cachedScale=0;
 
@@ -1661,10 +1660,8 @@ struct Logic {
             b.hasLiveBoss=true;
         }
 
-        // Record live monster positions for high-density pack clustering & low-backtrack fallback.
-        // Never reintroduce a deferred boss as the nearest ordinary monster.
-        // Auto also skips failed approach chunks, without suppressing combat.
-        if(d>12*12&&!b.grid.chunkAvoided(p)&&(b.navMode!=NavAuto||!isBoss)){
+        // Only Clear Monsters needs pack clustering or distant monster destinations.
+        if(b.navMode==NavClear&&d>12*12&&!b.grid.chunkAvoided(p)){
             if(!isBoss&&b.nMobNodes<kMaxMobNodes){
                 int wt=(e->rarity>=2)?4:((e->rarity==1)?2:1);
                 b.mobNodes[b.nMobNodes++]={p,d,wt};
@@ -1691,7 +1688,10 @@ struct Logic {
         int dAdj=(e->id==b.stickyId)?(d*85/100):d;
         bool distantBoss=b.navMode==NavAuto&&isBoss&&d>kImmediateCombatRange*kImmediateCombatRange&&
                          !b.inBossEncounter(e->id,p,d);
-        int score=(distantBoss?4:tier)*100000+dAdj;
+        // Defend against nearby enemies first, then favor a visible boss over distant adds.
+        int score=tier*100000+dAdj;
+        if(distantBoss)score=400000+dAdj;
+        else if(b.navMode==NavAuto&&!isBoss&&d>kImmediateCombatRange*kImmediateCombatRange)score+=500000;
 
         if(b.nHit==kMaxHits&&score>=b.hits[kMaxHits-1].score)return 1;
 
@@ -1707,6 +1707,7 @@ struct Logic {
     }
 
     void tryAddInteract(const EntityInfoAbi* e,const ComponentAddressesAbi* c,Cell p,int d,bool inRange,int kind,bool highVal,int rarity=0){
+        if(navMode==NavAuto&&d>kAutoContentRange*kAutoContentRange)return;
         float sx=0,sy=0;
         // Aim at the model body. Retry lower and higher when an object remains unopened.
         int attempt=(kind==InteractChest||kind==InteractEssence)?interactAttempts(e->id,scanNow):0;
@@ -2129,6 +2130,25 @@ struct Logic {
         return false;
     }
 
+    // Compare with the next stretch of the walkable boss path, including bends.
+    // Index decreases toward the boss. A point behind us must already be in reach.
+    static constexpr int kAutoContentRange=60;
+    bool onBossRoute(Cell p)const{
+        if(navMode!=NavAuto)return true;
+        int d=dist(player,p);
+        if(!hasGoal)return d<=kInteractClickDist*kInteractClickDist;
+        if(d<=12*12)return true;
+        if(d>kAutoContentRange*kAutoContentRange||route->state!=2)return false;
+        int end=high(0,route->index-kAutoContentRange);
+        for(int i=route->index-1;i>=end;--i){
+            Cell step=route->pathCell(i);
+            if(dist(player,step)>kAutoContentRange*kAutoContentRange)break;
+            int offset=dist(step,p);
+            if(offset<=16*16&&offset<d)return true;
+        }
+        return false;
+    }
+
     bool chooseInteract(U64 now,int tierFilter=0){
         interactId=0;
         interactKind=InteractNone;
@@ -2143,6 +2163,10 @@ struct Logic {
             const InteractCand& t=interacts[i];
             int effD=low(t.d,t.approachD);
             if(!matchesInteractTier(t.kind,effD,tierFilter)||isInteractIgnored(t.id,now))continue;
+            // Keep the boss path intact. Reconsider blocked objects when the route reaches their side.
+            if(!onBossRoute(t.p))continue;
+            bool needsRoute=!t.directLos||(effD>kInteractClickDist*kInteractClickDist&&!grid.clearLine(player,t.approach));
+            if(navMode==NavAuto&&needsRoute)continue;
             bool guarded=guards.suppressed||nearTravelObject(t.p);
             if(guarded&&(t.kind!=InteractChest||!t.chest||!t.targetable||!t.directLos||
                          !t.hasScreen||t.d>8*8||guards.unmapped||!guards.count))continue;
@@ -2206,7 +2230,7 @@ struct Logic {
             interactApproach=t.approach;
             interactHasDirectScreen=t.hasScreen;
             interactHighValue=t.highValue;
-            interactNeedsRoute=(!t.directLos)||(effD>kInteractClickDist*kInteractClickDist&&!grid.clearLine(player,t.approach));
+            interactNeedsRoute=needsRoute;
             hasInteractApproachScreen=projectCell(t.approach,interactApproachX,interactApproachY);
             return true;
         }
@@ -2652,6 +2676,7 @@ struct Logic {
             return;
         }
         hasGoal=false;goalKind=GoalNone;
+        if(route&&route->state)route->reset();
     }
 
     void selectBestMobPack(){
@@ -2698,55 +2723,12 @@ struct Logic {
         }
     }
 
-    bool outsideBossArea(Cell p)const{
-        constexpr int buffer=kImmediateCombatRange*kImmediateCombatRange;
-        if(hasLiveBoss&&dist(p,liveBossPos)<=buffer)return false;
-        for(int i=0;i<candCount;++i){
-            if(!cands[i].visited&&dist(p,cands[i].p)<=buffer)return false;
-        }
-        return true;
-    }
-
-    void selectNavigationGoal(){
-        if(navMode==NavBossOnly){
-            selectBossGoal();
-            return;
-        }
-
-        selectBestMobPack();
-        if(navMode==NavAuto){
-            // 1. Focus high-density monster packs (preferring unexplored/forward packs, avoiding backtracking).
-            if(hasDensePack){
-                setGoal(densePackPos,GoalMonster);
-                return;
-            }
-
-            // 2. Explore unexplored walkable map chunks using forward momentum & cluster-size scoring.
-            if(hasGoal&&goalKind==GoalFrontier&&outsideBossArea(goal)&&!grid.chunkVisited(goal)&&dist(player,goal)>20*20&&route&&route->state>=0){
-                return;
-            }
-            Cell frontier{};
-            if(grid.findFrontier(player,frontier,headX,headY,[this](Cell p){return outsideBossArea(p);})){
-                setGoal(frontier,GoalFrontier);
-                return;
-            }
-
-            // 3. Clear any remaining loaded monsters once map is explored.
-            if(hasNearestMonster){
-                setGoal(nearestMonsterPos,GoalMonster);
-                return;
-            }
-
-            // 4. Finish with the Boss / Boss room.
-            selectBossGoal();
-            return;
-        }
-
-        // NavClearExplore: Boss/Dense Packs -> Monsters -> Explore
+    void selectClearGoal(){
         if(hasLiveBoss&&dist(player,liveBossPos)>14*14){
             setGoal(liveBossPos,GoalLiveBoss);
             return;
         }
+        selectBestMobPack();
         if(hasDensePack){
             setGoal(densePackPos,GoalMonster);
             return;
@@ -2755,22 +2737,20 @@ struct Logic {
             setGoal(nearestMonsterPos,GoalMonster);
             return;
         }
-        if(hasGoal&&goalKind==GoalFrontier&&!grid.chunkVisited(goal)&&dist(player,goal)>20*20&&route&&route->state>=0){
-            return;
-        }
-        Cell frontier{};
-        if(grid.findFrontier(player,frontier,headX,headY)){
-            setGoal(frontier,GoalFrontier);
-        }else{
-            hasGoal=false;goalKind=GoalNone;
-        }
+        hasGoal=false;goalKind=GoalNone;
+        if(route->state)route->reset();
+    }
+
+    void advanceRoute(bool running){
+        if(!route->state)route->begin(grid,player,goal);
+        if(route->state==1)route->advance(grid,running?4500:1500);
     }
 
     void recoverFromStall(){
         if(goalKind==GoalLiveBoss){
             failedGoal=liveBossPos;failedGoalUntil=scanNow+3000;
             hasGoal=false;goalKind=GoalNone;
-        }else if(goalKind==GoalFrontier||goalKind==GoalMonster){
+        }else if(goalKind==GoalMonster){
             grid.markAvoided(goal);
             hasGoal=false;goalKind=GoalNone;
         }else if(goalKind==GoalAreaRoom||goalKind==GoalTile){
@@ -2792,7 +2772,6 @@ struct Logic {
             case GoalAreaRoom:   return "Boss room";
             case GoalTile:       return "Boss tile";
             case GoalMonster:    return "Monster pack";
-            case GoalFrontier:   return "Unexplored area";
             case GoalInteract:   return "Chest / Supplies";
             default:             return "None";
         }
@@ -2902,6 +2881,8 @@ struct Logic {
             }
             return false;
         }
+        // Only start an Expedition on the route. Finish a chain already underway.
+        if(!expPlanPlaced&&!expPlanReady&&!onBossRoute(expDetonatorPos))return false;
         if(!expPlanReady&&scanNow<expPlanRetryAt)return false;
         if(!expPlanReady||(expPlanPlaced==0&&nExpNodes>expPlanNodeCount)){
             expPlanReady=false;
@@ -2998,8 +2979,10 @@ struct Logic {
             return;
         }
 
-        // Update smoothed travel heading to reduce backtracking during frontier exploration.
-        if(!hasTrackPos){
+        // Clear Monsters uses travel heading to break ties between packs.
+        if(navMode!=NavClear){
+            hasTrackPos=false;headX=headY=0.f;
+        }else if(!hasTrackPos){
             prevTrackPos=player;
             hasTrackPos=true;
         }else if(dist(player,prevTrackPos)>=6*6){
@@ -3010,7 +2993,7 @@ struct Logic {
 
         resolveScale();
         trackDamageBurst(now);
-        grid.markVisited(player,62);
+        if(navMode==NavClear)grid.markVisited(player,62);
         scanDestinations(now);
 
         // Single-pass entity scan for monsters, ground loot, interactables, Expedition, mechanics, hazards, and checkpoints.
@@ -3103,6 +3086,16 @@ struct Logic {
             status="Waiting for Pick My Loot";
             return;
         }
+        const bool autoRoute=navMode==NavAuto&&!holdingPit&&!doingBreach&&!expPending;
+        if(autoRoute){
+            updateVisitedCandidates();
+            selectBossGoal();
+            if(hasGoal){
+                // Sync an existing path before checking content. A new path starts at the player.
+                if((nInteract||hasExpDetonator)&&route->state==2&&!route->syncProgress(player))route->reset();
+                advanceRoute(running);
+            }
+        }
         if(!holdingPit&&!doingBreach&&!expPending&&navMode!=NavCombatOnly&&tryEnterInteract(now,2))return;
 
         if(hasEnemy&&!deferBoss){
@@ -3112,7 +3105,7 @@ struct Logic {
 
         if(navMode==NavCombatOnly){status="No enemies in range";return;}
         if(holdingPit){
-            // A phase transition must not restore an old frontier or interaction route.
+            // A phase transition must not restore an old interaction route.
             if(!engagedBossId&&dist(player,spawnPoint)>18*18){
                 setGoal(spawnPoint,GoalAreaRoom);
             }else if(hasLiveBoss&&liveBossId==engagedBossId&&dist(player,liveBossPos)>12*12){
@@ -3143,33 +3136,29 @@ struct Logic {
                 return;
             }
 
-            // Auto clears packs and unexplored areas before committing to the boss.
-            updateVisitedCandidates();
-            selectNavigationGoal();
+            if(navMode==NavBossOnly){
+                updateVisitedCandidates();
+                selectBossGoal();
+            }else if(navMode==NavClear)selectClearGoal();
         }
 
-        if(!holdingPit&&!doingBreach&&deferBoss&&(!hasGoal||goalKind==GoalLiveBoss||goalKind==GoalAreaRoom||goalKind==GoalTile)){
+        if(autoRoute&&deferBoss){
             enterCombat(false);
             return;
         }
         if(!hasGoal){
-            status=(navMode==NavBossOnly)?"Boss reached / no boss goal":"Area fully explored";
+            status=navMode==NavClear?"No monsters found":"Waiting for a boss location";
             return;
         }
         constexpr int arriveR=12;
         if(dist(player,goal)<=arriveR*arriveR){
-            if(goalKind==GoalFrontier){
-                grid.markVisited(goal,48);
-                hasGoal=false;goalKind=GoalNone;
-            }
             status="Reached destination";
             return;
         }
 
-        if(!route->state)route->begin(grid,player,goal);
-        if(route->state==1)route->advance(grid,running?4500:1500);
+        if(!autoRoute)advanceRoute(running);
         if(route->state<0){
-            if(goalKind==GoalFrontier||goalKind==GoalMonster){
+            if(goalKind==GoalMonster){
                 grid.markAvoided(goal);
                 hasGoal=false;goalKind=GoalNone;
                 route->reset();
@@ -3222,8 +3211,7 @@ struct Logic {
             return;
         }
         intent=2;
-        status=(goalKind==GoalFrontier)?"Exploring map":
-               (goalKind==GoalMonster)?(hasDensePack?"Moving to dense pack":"Moving to monsters"):
+        status=(goalKind==GoalMonster)?(hasDensePack?"Moving to dense pack":"Moving to monsters"):
                (goalKind==GoalLiveBoss?"Engaging map boss":"Navigating to boss");
     }
 };
@@ -3348,7 +3336,6 @@ struct PublishedFrame {
             case GoalAreaRoom:   return "Boss room";
             case GoalTile:       return "Boss tile";
             case GoalMonster:    return "Monster pack";
-            case GoalFrontier:   return "Unexplored area";
             case GoalInteract:   return "Chest / Supplies";
             default:             return "None";
         }

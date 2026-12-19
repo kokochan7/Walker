@@ -101,13 +101,15 @@ static void checkLootCursor(){
 }
 
 enum Scenario { Boss=1, Close=2, Pack=4, Chest=8, Shrine=16, Loot=32, Enemy=64, Hidden=128, Ritual=256, DeadBoss=512, Phased=1024, NewPhase=2048, Breach=4096, Center=8192, Essence=16384, Blue=32768, Rare=65536, Box=131072, Opened=262144, Hand=524288, Imprisoned=1048576, Released=2097152,
-    OtherUnique=4194304, Wave=8388608, ExtraDrop=16777216, Charge=33554432, Detonator=67108864 };
+    OtherUnique=4194304, Wave=8388608, ExtraDrop=16777216, Charge=33554432, Detonator=67108864, Side=134217728, Distant=268435456 };
 static int scenario=0;
 static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
     auto emit=[&](int type,unsigned id,int x,int rarity,const char* path=nullptr){
         ComponentAddressesAbi c{};c.positioned=c.targetable=c.life=1;
         EntityInfoAbi e{};e.is_valid=1;e.entity_type=type;e.id=id;e.rarity=rarity;
         e.hp_current=e.hp_max=100;e.grid_x=x;e.world_x=x*10;e.grid_y=34;e.world_y=340;
+        if((scenario&Side)&&(id==71||id==76||id==86)){e.grid_y=70;e.world_y=700;}
+        if((scenario&Distant)&&id==71){e.grid_x=88;e.world_x=880;}
         if(id==50)e.entity_subtype=PSDK_ENTITY_SUBTYPE_PINNACLE_BOSS;
         if(id==76)c.targetable=0;
         if(id==86&&(scenario&Opened))c.targetable=2;
@@ -145,11 +147,26 @@ static void mapEntities(PsdkEntityVisitorFn visit,void* ud){
 static void checkAuto(){
     h.entities.enumerate=mapEntities;
     b.navMode=NavAuto;
+    b.radius=45;
     scenario=Boss;b.update(1200,true);
-    check(b.hasLiveBoss&&!b.hasNearestMonster&&b.intent==2&&b.goalKind==GoalFrontier&&
-          b.outsideBossArea(b.goal),"Auto explores away from distant boss");
+    check(b.hasLiveBoss&&b.intent==2&&b.goalKind==GoalLiveBoss&&b.goal.x==63,
+          "route directly to a visible out-of-range boss");
     scenario=Boss|Pack;b.update(1300,true);
-    check(b.goalKind==GoalMonster&&b.goal.x>=95&&b.intent==2,"dense pack before boss");
+    check(b.goalKind==GoalLiveBoss&&!b.hasNearestMonster&&b.intent==2,"skip distant packs beyond the boss");
+    scenario=Boss|Chest|Breach|Side;b.update(1310,true);
+    check(b.nInteract>=2&&b.intent==2&&b.goalKind==GoalLiveBoss,"ignore off-route Breach and chest");
+    scenario=Boss|Detonator|Side;b.update(1315,true);
+    check(b.hasExpDetonator&&!b.onBossRoute(b.expDetonatorPos)&&b.intent==2,
+          "off-route Expedition does not interrupt navigation");
+    scenario=Boss|Chest|Distant;b.update(1320,true);
+    check(b.intent==2&&b.goalKind==GoalLiveBoss,"distant rare chest cannot redirect Auto");
+    scenario=Boss|Chest|Side|Ritual;b.update(1330,true);
+    check(b.intent==3&&b.interactId==75,"skip a side chest and take the Ritual on the path");
+    scenario=Boss|Breach;b.update(1340,true);
+    check(b.intent==3&&b.interactKind==InteractBreach,"approach Breach on the boss route");
+    scenario=Boss;b.update(1350,true);
+    check(b.intent==2&&b.goalKind==GoalLiveBoss&&b.route->state==2,"resume boss route after content");
+    b.radius=60;
     scenario=Boss|Chest;b.update(1400,true);
     check(b.intent==3&&b.interactId==71,"chest before boss");
     scenario=Boss|Ritual;b.update(1500,true);
@@ -163,7 +180,7 @@ static void checkAuto(){
     check(bossFrame.aimTier==0&&bossFrame.targetX==b.hits[0].x&&bossFrame.targetY==b.hits[0].y,
           "publish boss location without projectile lead");
     scenario=Boss|Pack|Chest|Enemy;b.update(1720,true);
-    check(b.intent==1&&b.aimId==50&&!b.hasGoal,"keep attacking after boss crosses 38 cells with adds and map content");
+    check(b.intent==1&&b.aimId==50&&(!b.hasGoal||b.goalKind==GoalLiveBoss),"keep attacking after boss crosses 38 cells with adds and map content");
     scenario=Boss|Phased|Chest;b.update(1740,true);
     check(!b.intent&&!b.hasGoal,"hold pit while boss is hidden");
     scenario=Enemy|Chest;b.update(1750,true);
@@ -175,11 +192,11 @@ static void checkAuto(){
     b.lootYieldEnabled=false;
     scenario=Boss;b.navMode=NavBossOnly;b.update(1800,true);
     check(b.intent==1&&b.aimId==50,"Boss Rush retains combat priority");
-    b.navMode=NavAuto;memset(b.grid.visited,1,b.grid.vw*b.grid.vh);
+    b.navMode=NavAuto;
     b.update(1900,true);
-    check(b.intent==1&&b.aimId==50,"engage visible boss after clearing map");
+    check(b.intent==1&&b.aimId==50,"engage visible boss without exploring");
     b.radius=45;b.update(2000,true);
-    check(b.intent==2&&b.goalKind==GoalLiveBoss,"route to boss after exploration");
+    check(b.intent==2&&b.goalKind==GoalLiveBoss,"follow boss outside combat range");
     b.radius=60;
     scenario=Boss|DeadBoss;b.update(2050,true);
     b.lootYieldEnabled=true;
@@ -202,14 +219,18 @@ static void checkAuto(){
     b.lootYieldEnabled=true;
     scenario=0;
     b.candCount=0;b.addCandidate({104,104},GoalAreaRoom);
-    b.grid.visited[6*b.grid.vw+6]=0;
-    b.grid.visited[6*b.grid.vw+1]=0;
+    scenario=Pack;
     b.update(6300,true);
-    check(b.goalKind==GoalFrontier&&b.goal.x<32,"prefer unexplored content outside known boss room");
-    b.grid.visited[6*b.grid.vw+1]=1;
-    b.update(6400,true);
-    check(b.goalKind==GoalAreaRoom&&b.intent==2,"return to known boss room after other frontiers");
-    memset(b.grid.visited,0,b.grid.vw*b.grid.vh);
+    check(b.goalKind==GoalAreaRoom&&b.intent==2,"head for known boss room despite loaded packs");
+    b.candCount=0;b.addCandidate({103,34},GoalTile);
+    scenario=Ritual;b.update(6350,true);
+    check(b.goalKind==GoalTile&&b.intent==3&&b.interactId==75,"visit content on a boss tile route");
+    b.snap.player.grid_x=50;b.snap.player.world_x=500;
+    b.update(6375,true);
+    check(b.intent==2&&b.goalKind==GoalTile&&!b.onBossRoute({30,34}),"do not double back for a passed Ritual");
+    b.snap.player.grid_x=10;b.snap.player.world_x=100;
+    scenario=0;b.update(6400,true);
+    check(b.goalKind==GoalTile&&b.intent==2,"continue toward the boss tile after a stop");
     b.candCount=0;
     AreaRoomAbi pit{"Metadata/Terrain/Maps/Rooms/Endgame_Boss_01.arm",0,1,5,3,58.f,46.f,0,2};
     Logic::visitRoom(&pit,&b);
@@ -233,7 +254,7 @@ static void checkAuto(){
     scenario=Boss|Close;b.update(20000,true);
     scenario=Boss|DeadBoss|Chest;b.update(20100,true);
     scenario=Chest;b.update(24900,true);
-    check(b.intent==4&&b.bossDropDeadline,"boss death animation holds exploration even without drops");
+    check(b.intent==4&&b.bossDropDeadline,"boss death animation holds navigation even without drops");
     scenario=Chest|Loot;b.update(25200,true);b.update(26700,true);
     check(b.intent==4&&b.bossPickupDeadline,"boss pickup survives ordinary loot window");
     scenario=Chest;b.update(26900,true);
@@ -288,7 +309,7 @@ static void checkAuto(){
     h.components.enumerate_buffs=nullptr;
     scenario=OtherUnique|Pack;b.update(58000,true);
     check(b.intent==1&&b.aimTier==1&&!b.hasLiveBoss&&!b.foughtBoss,"ordinary unique skips boss rotation and pit lock");
-    check(b.nMobNodes>=3&&!b.hasDensePack,"avoid pack scoring during combat");
+    check(!b.nMobNodes&&!b.hasDensePack,"Auto skips pack collection and scoring");
     scenario=Boss|Close;b.update(58100,true);
     scenario=Boss|DeadBoss|OtherUnique|Loot;b.update(58200,true);
     check(b.intent==1&&b.aimId==82&&b.bossDropDeadline,"defend during boss pickup without losing the wait");
@@ -297,7 +318,7 @@ static void checkAuto(){
     scenario=ExtraDrop;b.update(71500,true);
     check(b.intent==4&&b.bossPickupDeadline>78000,"extend pickup on progress");
     b.update(80000,true);
-    check(!b.bossPickupDeadline&&b.intent!=4,"ignored drop cannot block exploration forever");
+    check(!b.bossPickupDeadline&&b.intent!=4,"ignored drop cannot block navigation forever");
     b.navMode=NavCombatOnly;
     scenario=Chest|Ritual|Breach|Shrine|Essence;b.update(81000,true);
     check(!b.intent,"combat assist cannot approach or click map objects");
@@ -333,7 +354,13 @@ static void checkAuto(){
     b.snap.area_change_counter++;scenario=0;b.update(98000,true);
     b.expeditionInput(-1,98000);
     check(!b.expPlanPlaced&&!b.expDetonated&&b.expBlockedUntil>98000,"blocked Expedition defers without false success");
-    b.navMode=NavClearExplore;
+    scenario=Pack|Chest|Side;b.update(98100,true);
+    check(!b.hasGoal&&!b.intent&&!b.route->state,"unknown boss location does not trigger distant travel");
+    b.navMode=NavClear;
+    scenario=Pack;b.update(98200,true);
+    check(b.goalKind==GoalMonster&&b.hasDensePack&&b.intent==2,"Clear Monsters retains loaded pack navigation");
+    scenario=0;b.update(98300,true);
+    check(!b.intent&&!b.hasGoal&&!b.route->state,"Clear Monsters stops when no monster remains");
     b.setGoal({95,34},GoalMonster);b.recoverFromStall();
     check(!b.hasGoal&&b.grid.chunkAvoided({95,34}),"avoid stalled monster destination in Clear mode");
     b.navMode=NavAuto;
@@ -537,7 +564,7 @@ extern "C" void StartChecks(){
     b.snap.player.grid_x=10;b.snap.player.world_x=100;ents=0;tiles=0;roomsMode=1;roomRev=2;b.snap.area_change_counter++;b.update(1000,true);
     check(b.hasGoal&&b.goalKind==GoalAreaRoom&&b.intent==2,"AreaGraph boss room navigation");
     roomsMode=0;b.navMode=NavAuto;b.snap.area_change_counter++;roomRev=3;b.update(1100,true);
-    check(b.hasGoal&&b.goalKind==GoalFrontier&&b.intent==2,"frontier exploration fallback when no boss known");
+    check(!b.hasGoal&&!b.intent&&!b.route->state,"wait instead of exploring when no boss is known");
     checkAuto();
     BossRotation rotation{};
     bool sequence=true;
@@ -557,6 +584,9 @@ extern "C" void StartChecks(){
     b.route->begin({10,34},{103,34});
     for(int i=0;i<1000&&b.route->state==1;i++)b.route->advance(b.grid,100);
     Cell step{};check(b.route->step(b.grid,{10,34},24,step)&&step.x<30&&step.y>34,"A* detour and clear next waypoint");
+    b.player={10,34};b.goal={103,34};b.hasGoal=true;b.goalKind=GoalTile;
+    check(b.onBossRoute({13,71})&&!b.onBossRoute({55,34}),
+          "match encounters along the A* bend instead of across the wall");
     for(int y=120;y<128;y++)b.grid.data[y*64+15]=0x10;
     b.grid.buildCoarse();
     b.route->begin(b.grid,{10,34},{103,34});b.route->advance(b.grid,20000);
@@ -566,7 +596,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.1"),"DLL metadata 4.0.1");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.2"),"DLL metadata 4.0.2");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

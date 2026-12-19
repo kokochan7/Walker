@@ -40,7 +40,7 @@ static void drawMapRoute(const PublishedFrame& b,const HostAbi* h){
             (h->render.grid_to_mini_map((float)c.x,(float)c.y,z,&sx,&sy)!=0);
     };
 
-    const ImU32 routeCol=b.goalKind==GoalFrontier?IM_COL32(110,195,255,190):IM_COL32(98,231,203,220);
+    const ImU32 routeCol=IM_COL32(98,231,203,220);
 
     bool hasPrev=false;
     float px=0,py=0;
@@ -55,7 +55,7 @@ static void drawMapRoute(const PublishedFrame& b,const HostAbi* h){
     float gx=0,gy=0;
     if(b.hasGoal&&proj(b.goal,b.goalZ,gx,gy)){
         float r=useLarge?7.f:5.f;
-        ImU32 pinCol=b.goalKind==GoalFrontier?IM_COL32(110,195,255,255):IM_COL32(255,176,78,255);
+        ImU32 pinCol=IM_COL32(255,176,78,255);
         dl->AddQuadFilled({gx,gy-r},{gx+r,gy},{gx,gy+r},{gx-r,gy},pinCol);
         dl->AddQuad({gx,gy-r-1},{gx+r+1,gy},{gx,gy+r+1},{gx-r-1,gy},IM_COL32(0,0,0,220),1.5f);
     }

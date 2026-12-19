@@ -5,7 +5,7 @@
 #include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="4.0.1";
+static constexpr char version[]="4.0.2";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -928,7 +928,7 @@ struct Walker final : PluginV6 {
         postReload();
         syncEntityScanFlags();
         if(cfg.backgroundWorker)startWorker();
-        b.logInfo("Walker 4.0.1 enabled");
+        b.logInfo("Walker 4.0.2 enabled");
     }
 
     void OnDisable()override{
@@ -1247,9 +1247,9 @@ struct Walker final : PluginV6 {
         endCard();
         ImGui::Spacing();
 
-        // --- Navigation & Exploration Card ---
+        // --- Navigation Card ---
         beginCard("##walkerNav");
-        ImGui::TextColored({.38f,.91f,.75f,1},"Navigation & Exploration");
+        ImGui::TextColored({.38f,.91f,.75f,1},"Navigation");
         ImGui::Separator();
         int actMode=cfg.toggleMode?0:1;
         if(ImGui::Combo("Run activation###actMode",&actMode,"Toggle to run (press once)\0Hold to run\0")){
@@ -1263,8 +1263,9 @@ struct Walker final : PluginV6 {
             input.releaseAll();
             changed=true;
         }
-        const char* modes="Auto (Map content first, boss last)\0Boss Rush Only\0Clear Monsters & Explore\0Combat Assist Only\0";
+        const char* modes="Auto (Boss route with map content)\0Boss Rush Only\0Clear Monsters\0Combat Assist Only\0";
         changed|=ImGui::Combo("Navigation mode###navMode",&cfg.navMode,modes);
+        if(cfg.navMode==NavAuto)ImGui::TextDisabled("Stops for content along the boss route. Waits if no boss location is known.");
         changed|=ImGui::SliderInt("Path look ahead###look",&cfg.look,8,48,"%d cells");
         changed|=ImGui::Checkbox("Restrict to endgame maps only (Map*)###endgameOnly",&cfg.endgameOnly);
         if(ImGui::Checkbox("Background scan worker thread (offload scanning & A* from render FPS)###bgWorker",&cfg.backgroundWorker)){
@@ -1944,7 +1945,7 @@ struct Walker final : PluginV6 {
         }
         expPlaceStage=0;expApproachAt=0;
 
-        // --- Priority 4: Walker Navigation, Exploration & Ground Effect Evasion ---
+        // --- Priority 4: Walker Navigation & Ground Effect Evasion ---
         if(view.intent==2){
             U64 stallLimit=(cfg.inputMode==MoveWasd)?1400:1800;
             if(!progressAt||view.goalKind!=lastNavGoalKind||dist(anchor,view.player)>7*7){

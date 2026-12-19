@@ -1,4 +1,16 @@
-Walker 4.0.1     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 4.0.2     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 4.0.2
+- Auto heads for the live boss, a known boss room or a boss tile. It fights
+  nearby threats and handles enabled map content along the route, then resumes
+  the trip. Distant packs no longer become Auto destinations.
+- Auto considers directly reachable encounters up to 60 cells away and
+  within 16 cells of the path ahead. It can also stop for content within
+  12 cells of the player. Active Breach and Expedition encounters can finish.
+- Walker no longer navigates to unexplored areas. When no boss location is
+  known, Auto waits and keeps scanning. It can still fight, loot and handle
+  content within 20 cells. Clear Monsters stops when no loaded targets remain.
+- Tested with simulated maps and input under Wine. Live gameplay is untested.
 
 What's new in 4.0.1
 - Drag the six-dot grip or the status text to move the in-game Walker HUD.
@@ -382,7 +394,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 4.0.1 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 4.0.2 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.
