@@ -1529,3 +1529,205 @@ PASS restore HUD position in a fresh context
 PASS locked host HUD ignores status text drags
 PASS drag status text and leave host position storage to POEFixer
 PASS simulated input dispatch (21 checks)
+
+=== Walker 4.0.5 Windows x64 checks under Wine ===
+PASS no picker installed leaves input available
+PASS create isolated pickup channel
+PASS reject a foreign channel
+PASS ignore invalid far-future deadline
+PASS honor cursor ownership without writing to picker
+PASS bridge picker retry and cursor restore
+PASS renew ownership beyond original loot timeout
+PASS expired picker deadline resumes input
+PASS config path supplied
+PASS require isolated hotkey test folder
+PASS read all 86 enabled boss definitions
+PASS wildcard target
+PASS area-specific rule
+PASS map matching, native walkable+height grids and handle release
+PASS walk toward boss
+PASS grid conversion fallback
+PASS prioritize closest eligible enemy
+PASS skip allies, hidden, sleeping and dead
+PASS pause guard
+PASS death guard
+PASS endgame-only campaign guard
+PASS multiple boss tiles pick nearest candidate instead of freezing
+PASS ignore boss checkpoint and keep tile route
+PASS navigate past checkpoint toward unvisited boss tile
+PASS boss checkpoint alone cannot create a destination
+PASS checkpoint protected on arrival
+PASS town portal and destination label protected
+PASS hideout guard published with clear space outside
+PASS suppress even shifted labels near travel objects
+PASS missing scan does not re-enable clicks
+PASS skip overlapping chest and select clear alternative
+PASS movement clears overlapping guards without reversing
+PASS unnamed area transition protected
+PASS unknown rare minimap object is not a supply chest
+PASS travel terrain overrides apparent chest
+PASS real chest deferred while close to portal
+PASS avoid approaching a chest beside a travel object
+PASS confirmed reachable chest clear of travel labels
+PASS unmapped travel object blocks guarded chest
+PASS targeted chest cannot override overlapping travel label
+PASS real chest eligible after leaving portal
+PASS checkpoint icon overrides chest path
+PASS start retreat inside spacing threshold
+PASS keep retreat steady across threshold jitter
+PASS end retreat after safe clearance
+PASS AreaGraph boss room navigation
+PASS wait instead of exploring when no boss is known
+PASS route directly to a visible out-of-range boss
+PASS skip distant packs beyond the boss
+PASS detect a reachable Breach 36 cells beside the path
+PASS Auto takes the side Breach while a boss is known
+PASS both side containers detected on screen and reachable
+PASS select blue Chest 18 cells beside the boss route
+PASS unverifiable Chest does not block reachable Supplies
+PASS select blue Supplies 29 cells beside the route without replacing the boss path
+PASS route around an obstacle for side Supplies
+PASS boss scan preserves the existing encounter route
+PASS respect disabled Chests, Strongboxes and Supplies
+PASS interaction range applies in every direction
+PASS rare Supplies beside the route
+PASS resume boss path after Supplies open
+PASS side Breach before nearby chest
+PASS travel protection blocks side content and publishes the HUD reason
+PASS start side Expedition before a distant chest and clear old skip reason
+PASS distant detection reaches a valuable chest beyond 60 cells
+PASS nearby Ritual before a distant chest
+PASS disabled distant detection respects interaction range
+PASS configured range above 60 cells works without distant detection
+PASS side chest beyond the old 32-cell cutoff
+PASS approach Breach on the boss route
+PASS resume boss route after content
+PASS chest before boss
+PASS Ritual before boss
+PASS close normal enemy before distant boss
+PASS defend against a close boss
+PASS publish boss location without projectile lead
+PASS keep attacking after boss crosses 38 cells with adds and map content
+PASS hold pit while boss is hidden
+PASS fight adds during boss transition
+PASS resume boss before Ritual after transition
+PASS wait for boss drops before chest
+PASS Boss Rush retains combat priority
+PASS engage visible boss without exploring
+PASS follow boss outside combat range
+PASS standby does not spend pickup window
+PASS fallback preserves immediate defense
+PASS loot before shrine after combat
+PASS resume shrine after pickup
+PASS hidden item does not pause
+PASS newly visible loot gets a bounded window
+PASS ignored item does not stall Walker
+PASS disabled loot yield leaves shrine handling active
+PASS head for known boss room despite loaded packs
+PASS side Delirium mirror without Targetable
+PASS side Abyss crack without Targetable
+PASS side Breach without Targetable
+PASS side Essence with boss room known
+PASS side Ritual with boss room known
+PASS side Incursion with boss room known
+PASS side Strongbox with boss room known
+PASS resume the boss room route after side content
+PASS visit content on a boss tile route
+PASS a nearby unactivated Ritual is eligible behind the player
+PASS continue toward the boss tile after a stop
+PASS approach arena center at entry before boss spawns
+PASS fight from far edge of boss room with unexplored map
+PASS move toward out-of-range pit boss instead of exploring
+PASS drop stale route on temporary boss loss
+PASS recover if boss disappears without death event
+PASS allow delayed spawn on boss tile
+PASS attack spawned boss on visited tile
+PASS discard boss focus on area change
+PASS boss death animation holds navigation even without drops
+PASS boss pickup survives ordinary loot window
+PASS allow another batch after pickup
+PASS resume content after boss pickup settles
+PASS old ground items do not count as boss drops
+PASS no visible boss drops cannot stall Walker
+PASS walk closer to non-targetable Breach at nine cells
+PASS stop on Breach center without clicking
+PASS hold activation after starter disappears
+PASS fight Breach wave
+PASS keep local between waves
+PASS resume chest after wave inactivity
+PASS Clasped Hand is a reward chest
+PASS blue Supplies wagon body aim
+PASS rare Supplies wagon
+PASS skip opened Supplies
+PASS strongbox subtype without chest component or path
+PASS target Essence monolith
+PASS adjust Essence aim after missed click
+PASS stop retrying an unresponsive Essence
+PASS distinguish imprisonment from active Essence monster bonuses
+PASS highlightable imprisoned rare is clickable
+PASS fight released Essence rare immediately
+PASS ordinary unique skips boss rotation and pit lock
+PASS Auto skips pack collection and scoring
+PASS defend during boss pickup without losing the wait
+PASS extend pickup for a later batch
+PASS extend pickup on progress
+PASS ignored drop cannot block navigation forever
+PASS combat assist cannot approach or click map objects
+PASS arrival alone does not verify activation
+PASS unrelated enemy cannot validate or extend Breach
+PASS displacement before activation retries the starter
+PASS recognize Breach monster and fight wave
+PASS other pack does not prolong an active Breach
+PASS Expedition placement planned
+PASS placement waits for evidence
+PASS verify new explosive at planned cell
+PASS input alone does not confirm detonation
+PASS one inactive detonator sample is insufficient
+PASS verify sustained detonator state transition
+PASS blocked Expedition defers without false success
+PASS handle nearby content without a boss location
+PASS no exploration or pack chase after content
+PASS Clear Monsters retains loaded pack navigation
+PASS Clear Monsters stops when no monster remains
+PASS avoid stalled monster destination in Clear mode
+PASS ranged cast outside attack radius interrupts chest approach
+PASS sidestep across a ranged cast
+PASS publish immediate evasion direction
+PASS avoid crossing a hazard even with clear landing cell
+PASS detect an ability aimed past the player
+PASS take a diagonal escape between perpendicular attacks
+PASS ignore a cast aimed away and resume the chest
+PASS movement alone is not an incoming ability
+PASS ignore missing destination on a distant caster
+PASS respect disabled attack evasion
+PASS master dodge toggle disables attack prediction
+PASS combat assist never moves in response to ranged casts
+PASS a solid wall screens the player from a distant cast
+PASS minimize exposure when one step cannot clear overlapping hazards
+PASS leave both ground effects when a clear exit exists
+PASS boss retains priority in a bounded crowd scan
+PASS retreat from a close boss cast with no aim point
+PASS do not roll in an arbitrary direction without a threat or hazard
+PASS walk instead of rolling into a short gap
+PASS no blind roll with every direction blocked
+PASS one Vulnerability then repeat one Vines per three Entangles
+PASS new boss waits for successful opener
+PASS per-boss progress and custom Entangle key
+PASS fresh boss opener after area reset
+PASS packed grid even and odd cells
+PASS A* detour and clear next waypoint
+PASS blocked destination
+PASS Hotkeys::label writes Mouse 4 into caller buffer
+PASS DLL metadata 4.0.5
+PASS native factory and virtual dispatch
+PASS inactive foreground layer left alone
+PASS no growth of full foreground buffers
+PASS bounded marker uses only existing capacity
+PASS native shutdown
+PASS fallback HUD starts without a saved position
+PASS drag the HUD grip with title-bar-only movement enabled
+PASS fallback HUD records its position on release
+PASS restore HUD position in a fresh context
+PASS locked host HUD ignores status text drags
+PASS drag status text and leave host position storage to POEFixer
+PASS simulated input dispatch (28 checks)

@@ -364,6 +364,14 @@ struct Logic {
     int nHazard=0;
     bool inHazard=false;
     bool incomingThreat=false;
+    // Check hostile actions independently of cast range and attack target selection.
+    static constexpr int kThreatChecks=12,kWatchRange=80;
+    struct Attacker {uintptr_t actor;Cell pos;int rank;bool elite;};
+    struct Attack {Cell source,impact;bool directional;};
+    Attacker attackers[kThreatChecks]={};
+    Attack attacks[kThreatChecks]={};
+    int nAttackers=0,nAttacks=0;
+    bool evading=false;
     bool tookDamageBurst=false;
     bool needKite=false;
     bool combatStrafe=false;
@@ -710,6 +718,7 @@ struct Logic {
         actionValid=false;lastAbilityStart=0;
         playerUsingAbility=playerMoving=deathScreenOpen=hostAutoActive=false;
         playerAnimId=0;gamePathNodes=0;barSkillCount=0;
+        nAttackers=nAttacks=0;evading=false;
         inHazard=incomingThreat=tookDamageBurst=needKite=combatStrafe=shouldDodge=false;
         dodgeReason=nullptr;hasKiteAim=false;prevKiteDx=prevKiteDy=0;orbitSign=1;
         closestEnemyDistSq=0x3fffffff;closeEnemyCount=0;closestEnemyIsBoss=false;
@@ -1667,6 +1676,10 @@ struct Logic {
             }
         }
 
+        if(c->actor&&d<=sq(kWatchRange)&&b.dodgeEnabled&&b.dodgeOnThreat&&
+           b.navMode!=NavCombatOnly&&b.sdkHasActorAction)
+            b.watchAttacker(c->actor,p,d,isBoss,e->rarity>=2);
+
         if(b.breachId&&mm&&mm->breachMob&&dist(p,b.breachCenter)<=75*75&&d<=100*100){
             b.waveSeen=true;
             if(d<b.waveDistance&&!b.grid.chunkAvoided(p)&&b.grid.clearSpellLine(b.player,p)){
@@ -1890,11 +1903,50 @@ struct Logic {
                y>snap.screen_height*.08f&&y<snap.screen_height*.82f;
     }
 
+    void watchAttacker(uintptr_t actor,Cell pos,int d,bool boss,bool rare){
+        // Reserve priority for bosses even in crowds. Bound the SDK reads per scan.
+        int rank=boss?d-sq(kWatchRange)-1:d;
+        if(nAttackers==kThreatChecks&&rank>=attackers[kThreatChecks-1].rank)return;
+        int i=low(nAttackers,kThreatChecks-1);
+        while(i>0&&attackers[i-1].rank>rank){attackers[i]=attackers[i-1];--i;}
+        attackers[i]={actor,pos,rank,boss||rare};
+        if(nAttackers<kThreatChecks)++nAttackers;
+    }
+
+    static float segmentDistanceSq(Cell p,Cell a,Cell b){
+        float x=b.x-a.x,y=b.y-a.y;
+        float dx=p.x-a.x,dy=p.y-a.y;
+        float lenSq=x*x+y*y;
+        if(lenSq>0.f){
+            float t=clampf((dx*x+dy*y)/lenSq,0.f,1.f);
+            dx-=x*t;dy-=y*t;
+        }
+        return dx*dx+dy*dy;
+    }
+
+    void scanAttacks(){
+        nAttacks=0;
+        for(int i=0;i<nAttackers;++i){
+            const auto& a=attackers[i];
+            ActorActionAbi action{};
+            if(!h->read_actor_action(a.actor,&action)||!action.valid||!(action.flags&0x800))continue;
+            Cell target{action.dest_x,action.dest_y};
+            bool valid=(target.x||target.y)&&grid.inside(target);
+            bool aimed=valid&&dist(player,target)<=sq(14);
+            bool crossing=valid&&segmentDistanceSq(player,a.pos,target)<=sq(5)&&
+                          dist(target,a.pos)>=sq(16)&&dist(target,player)<dist(target,a.pos);
+            bool slam=a.elite&&dist(player,a.pos)<=sq(20)&&(!valid||dist(target,a.pos)<=sq(8));
+            if(!(aimed||crossing||slam)||!grid.clearSpellLine(player,a.pos))continue;
+            attacks[nAttacks++]={a.pos,valid?target:a.pos,valid&&dist(target,a.pos)>=sq(12)};
+        }
+        incomingThreat=nAttacks>0;
+    }
+
     bool chooseEnemy(U64 now){
         closestEnemyDistSq=0x3fffffff;
         closeEnemyCount=0;
         closestEnemyIsBoss=false;
-        incomingThreat=false;
+        scanAttacks();
         aimLeadApplied=false;
         aimHpPool=0;
         hasImmediateEnemy=false;
@@ -1902,7 +1954,6 @@ struct Logic {
         int immSq=immR*immR;
 
         bool picked=false;
-        int checkedActors=0;
         Hit chosen{};
 
         for(int i=0;i<nHit;i++){
@@ -1921,18 +1972,6 @@ struct Logic {
                 closestEnemyIsBoss=(t.tier<=1);
             }
             if(t.d<=16*16)++closeEnemyCount;
-
-            // Check enemy ActorAction for incoming targeted attacks / boss slams (SDK v6 tail).
-            if(dodgeOnThreat&&sdkHasActorAction&&t.actor&&checkedActors<4&&t.d<=30*30){
-                ++checkedActors;
-                ActorActionAbi aa{};
-                if(h->read_actor_action(t.actor,&aa)&&aa.valid&&(aa.flags&0x800)){
-                    Cell dest{aa.dest_x,aa.dest_y};
-                    bool aimedAtPlayer=(aa.dest_x>0||aa.dest_y>0)&&dist(dest,player)<=14*14;
-                    bool closeBossCast=(t.tier<=1&&t.d<=20*20);
-                    if(aimedAtPlayer||closeBossCast)incomingThreat=true;
-                }
-            }
         }
         if(!picked){
             stickyId=0;aimRarity=0;aimTier=3;aimHpPool=0;
@@ -2401,8 +2440,7 @@ struct Logic {
         return projectCell(p,aimX,aimY);
     }
 
-    // Evaluate ground hazards, enemy spacing, orbital kiting, and Dodge Roll triggers, then pick
-    // the smoothest walkable escape/strafe cell around the player (never stops abruptly or corners).
+    // Rank walkable escapes by ground exposure, attack clearance and enemy spacing.
     void evaluateKiteAndDodge(bool hasEnemy){
         inHazard=false;
         hasKiteAim=false;
@@ -2427,7 +2465,7 @@ struct Logic {
         combatStrafe=kiteEnabled&&kiteAlwaysStrafe&&hasEnemy&&!needKite;
 
         if(dodgeEnabled){
-            if(tookDamageBurst){
+            if(tookDamageBurst&&(nHit||incomingThreat||inHazard)){
                 shouldDodge=true;dodgeReason="Burst damage";
             }else if(dodgeOnHazard&&inHazard){
                 shouldDodge=true;dodgeReason="Ground effect";
@@ -2438,6 +2476,8 @@ struct Logic {
             }
         }
 
+        // Keep moving during roll cooldown. Ordinary spacing can still cast while moving.
+        evading=inHazard||incomingThreat||(dodgeEnabled&&tookDamageBurst&&nHit>0);
         if(!inHazard&&!needKite&&!combatStrafe&&!shouldDodge){
             prevKiteDx=prevKiteDy=0;
             return;
@@ -2469,7 +2509,8 @@ struct Logic {
         Cell bestCell=player;
         float bestNx=0,bestNy=0;
         float bestTangDot=0.f;
-        bool found=false;
+        bool found=false,fullStep=false;
+        int bestExposure=0;
         float idealR=clampf((float)kiteRange+4.f,18.f,(float)radius*0.80f);
         int eCount=low(nHit,6);
         float dCur[6]={};
@@ -2479,11 +2520,24 @@ struct Logic {
             // Try 14, then 9, then 5 cells so narrow hallways/walls never force a hard stop.
             Cell q{};
             bool ok=false;
+            int stride=0;
             const int steps[3]={14,9,5};
             for(int s:steps){
                 int step=(kDirs[dIdx][0]&&kDirs[dIdx][1])?high(3,s*7/10):s;
                 Cell cand{player.x+kDirs[dIdx][0]*step,player.y+kDirs[dIdx][1]*step};
-                if(grid.inside(cand)&&grid.clearLine(player,cand)){q=cand;ok=true;break;}
+                if(!grid.inside(cand)||!grid.clearLine(player,cand))continue;
+                // A safe endpoint can still require crossing a ground effect.
+                bool blocked=false;
+                if(avoidGroundEffects){
+                    for(int i=0;i<nHazard;++i){
+                        const auto& hz=hazards[i];
+                        float r=hz.radius+4.f;
+                        float before=(float)dist(player,hz.p);
+                        if(before>r*r&&segmentDistanceSq(hz.p,player,cand)<r*r){blocked=true;break;}
+                    }
+                }
+                if(blocked)continue;
+                q=cand;stride=s;ok=true;break;
             }
             if(!ok)continue;
 
@@ -2491,10 +2545,14 @@ struct Logic {
             // Open-space bonus prevents kiting into corners/walls.
             if(grid.coarseClear({q.x/2,q.y/2}))score+=18.f;
 
-            // Ground Effect avoidance (highest priority!).
+            // Favor leaving all overlapping ground effects over better attack spacing.
+            // If no candidate clears every hazard, minimize the deepest overlap.
+            int exposure=0;
             if(avoidGroundEffects){
                 for(int i=0;i<nHazard;++i){
                     float dCand=sqrtf((float)dist(q,hazards[i].p));
+                    float depth=hazards[i].radius+4.f-dCand;
+                    if(depth>=0.f)exposure=high(exposure,1+(int)(depth/2.f));
                     float safeR=hazards[i].radius+6.f;
                     if(dCand<safeR){
                         score-=(safeR-dCand)*16.f;
@@ -2503,6 +2561,20 @@ struct Logic {
                     }
                 }
             }
+
+            // Move across the line of a ranged cast, away from its impact, and
+            // out of close slams. Consider simultaneous casts, not just our target.
+            for(int i=0;i<nAttacks;++i){
+                const auto& attack=attacks[i];
+                float clearance=sqrtf((float)dist(q,attack.impact));
+                score+=clampf(clearance,0.f,attack.directional?20.f:36.f)*8.f;
+                if(attack.directional){
+                    float dx=attack.impact.x-attack.source.x,dy=attack.impact.y-attack.source.y;
+                    float lateral=fabsf(dx*(q.y-attack.source.y)-dy*(q.x-attack.source.x))/sqrtf(dx*dx+dy*dy);
+                    score+=clampf(lateral,0.f,16.f)*12.f;
+                }
+            }
+            if(shouldDodge&&stride==14)score+=20.f;
 
             // Enemy spacing (retreat smoothly when close; keep inside cast radius while strafing).
             for(int i=0;i<eCount;++i){
@@ -2531,10 +2603,12 @@ struct Logic {
                 score+=(kNorm[dIdx][0]*prevKiteDx+kNorm[dIdx][1]*prevKiteDy)*(inHazard?6.f:14.f);
             }
 
-            if(score>bestScore){
+            if(!found||exposure<bestExposure||(exposure==bestExposure&&score>bestScore)){
+                bestExposure=exposure;
                 bestScore=score;bestCell=q;
                 bestNx=kNorm[dIdx][0];bestNy=kNorm[dIdx][1];
                 bestTangDot=tDot;
+                fullStep=stride==14;
                 found=true;
             }
         }
@@ -2549,6 +2623,8 @@ struct Logic {
             hasKiteAim=true;
             prevKiteDx=bestNx;prevKiteDy=bestNy;
         }
+        // A short gap can support a sidestep but is not a checked roll direction.
+        if(!hasKiteAim||!fullStep)shouldDodge=false;
     }
 
     bool active()const{
@@ -3015,7 +3091,7 @@ struct Logic {
         // Single-pass entity scan for monsters, ground loot, interactables, Expedition, mechanics, hazards, and checkpoints.
         scanNow=now;
         nCurLoot=0;
-        nHit=0;
+        nHit=0;nAttackers=0;
         nHazard=0;
         nInteract=0;
         nProbes=0;
@@ -3057,15 +3133,15 @@ struct Logic {
 
         bool deferBoss=navMode==NavAuto&&hasEnemy&&aimTier==0&&!hasImmediateEnemy;
         evaluateKiteAndDodge(hasEnemy&&!deferBoss);
-        updateLootPriority(now,running&&!hostAutoActive&&!hasImmediateEnemy&&!inHazard);
+        updateLootPriority(now,running&&!hostAutoActive&&!hasImmediateEnemy&&!evading);
 
         bool bossLoot=waitingForBossLoot(now);
 
-        // Tier 0 (Safety): immediately step out of lethal Ground Effects when no enemy is in range.
-        if(inHazard&&hasKiteAim&&(!hasEnemy||deferBoss)&&navMode!=NavCombatOnly){
+        // Leave the danger zone before resuming casts, navigation or interactions.
+        if(evading&&hasKiteAim&&navMode!=NavCombatOnly){
             aimX=kiteAimX;aimY=kiteAimY;
             intent=2;
-            status="Evading ground effect";
+            status=inHazard?"Evading ground effect":incomingThreat?"Evading incoming attack":"Retreating after damage";
             return;
         }
 
@@ -3279,6 +3355,7 @@ struct PublishedFrame {
 
     int nHazard=0;
     Hazard hazards[Logic::kMaxHazards]={};
+    bool evading=false;
     bool inHazard=false,incomingThreat=false,needKite=false,combatStrafe=false,shouldDodge=false;
     int damageBurstPct=0;
     bool hasKiteAim=false;
@@ -3407,6 +3484,7 @@ static inline void fillPublishedFrame(const Logic& b,PublishedFrame& out,uint64_
     for(int i=0;i<b.nHazard&&i<Logic::kMaxHazards;++i)out.hazards[i]=b.hazards[i];
     out.inHazard=b.inHazard;
     out.incomingThreat=b.incomingThreat;
+    out.evading=b.evading;
     out.needKite=b.needKite;
     out.combatStrafe=b.combatStrafe;
     out.shouldDodge=b.shouldDodge;

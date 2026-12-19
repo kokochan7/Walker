@@ -480,6 +480,102 @@ static void setup(){
     b.snap.player.world_x=100;b.snap.player.world_y=340;
 }
 
+static ActorActionAbi actions[3];
+static bool secondCaster=false;
+static void checkEvasion(){
+    h.read_actor_action=[](uintptr_t actor,ActorActionAbi* out){
+        if(actor<1||actor>2)return 0;
+        *out=actions[actor];return 1;
+    };
+    h.entities.enumerate=[](PsdkEntityVisitorFn visit,void* ud){
+        ComponentAddressesAbi c{};c.positioned=c.targetable=c.life=1;
+        EntityInfoAbi e{};e.entity_type=PSDK_ENTITY_TYPE_MONSTER;e.is_valid=1;e.hp_current=e.hp_max=100;
+        auto emit=[&](int id,int x,int y){
+            c.actor=e.id=id;e.grid_x=x;e.grid_y=y;e.world_x=x*10;e.world_y=y*10;
+            visit(&e,&c,ud);
+        };
+        emit(1,102,34);
+        if(secondCaster)emit(2,40,87);
+        e.id=88;e.entity_type=PSDK_ENTITY_TYPE_CHEST;e.rarity=2;
+        e.grid_x=49;e.grid_y=34;e.world_x=490;e.world_y=340;
+        visit(&e,&c,ud);
+    };
+    b.detectCapabilities();
+    b.snap.area_change_counter++;
+    b.snap.player.grid_x=40;b.snap.player.world_x=400;
+    b.radius=30;
+    actions[1]={1,0x800,40,34};
+    b.update(100000,true);
+    check(b.nHit==0&&b.incomingThreat&&b.evading&&b.shouldDodge&&b.intent==2&&!b.interactId,
+          "ranged cast outside attack radius interrupts chest approach");
+    check(b.hasKiteAim&&b.kiteCell.x==40&&ab(b.kiteCell.y-34)==14,"sidestep across a ranged cast");
+    PublishedFrame frame{};fillPublishedFrame(b,frame,3,0,100000);
+    check(frame.evading&&frame.hasKiteAim&&frame.incomingThreat,"publish immediate evasion direction");
+    int side=b.kiteCell.y>34?1:-1;
+    b.addHazard({40,34+side*7},1,0,0,0,"test");
+    b.evaluateKiteAndDodge(false);
+    check(b.hasKiteAim&&(b.kiteCell.y-34)*side<0,"avoid crossing a hazard even with clear landing cell");
+    actions[1]={1,0x800,10,34};
+    b.update(100100,true);
+    check(b.incomingThreat&&b.intent==2,"detect an ability aimed past the player");
+    secondCaster=true;actions[2]={1,0x800,40,34};
+    b.update(100200,true);
+    check(b.nAttacks==2&&ab(b.kiteCell.x-40)>=8&&ab(b.kiteCell.y-34)>=8,
+          "take a diagonal escape between perpendicular attacks");
+    secondCaster=false;actions[1]={1,0x800,80,70};b.update(100300,true);
+    check(!b.incomingThreat&&!b.evading&&b.intent==3,"ignore a cast aimed away and resume the chest");
+    actions[1]={1,0x80,40,34};b.update(100400,true);
+    check(!b.incomingThreat,"movement alone is not an incoming ability");
+    actions[1]={1,0x800,0,0};b.update(100500,true);
+    check(!b.incomingThreat,"ignore missing destination on a distant caster");
+    actions[1]={1,0x800,40,34};
+    b.dodgeOnThreat=false;b.update(100600,true);
+    check(!b.incomingThreat&&!b.shouldDodge,"respect disabled attack evasion");
+    b.dodgeOnThreat=true;b.dodgeEnabled=false;b.update(100650,true);
+    check(!b.evading&&!b.shouldDodge&&b.intent==3,"master dodge toggle disables attack prediction");
+    b.dodgeEnabled=true;b.navMode=NavCombatOnly;b.update(100700,true);
+    check(!b.intent&&!b.incomingThreat,"combat assist never moves in response to ranged casts");
+    b.navMode=NavAuto;
+    b.grid.data[34*64+31]=0;
+    b.update(100750,true);
+    check(!b.incomingThreat,"a solid wall screens the player from a distant cast");
+    b.grid.data[34*64+31]=0x11;
+    b.update(100800,true);
+    b.addHazard({40,29},12.f,0,0,0,"test");
+    b.addHazard({40,39},12.f,0,0,0,"test");
+    b.evaluateKiteAndDodge(false);
+    check(b.inHazard&&b.hasKiteAim&&b.kiteCell.y==34,"minimize exposure when one step cannot clear overlapping hazards");
+    b.hazards[0].radius=b.hazards[1].radius=10.f;
+    b.evaluateKiteAndDodge(false);
+    check(b.hasKiteAim&&dist(b.kiteCell,b.hazards[0].p)>14*14&&dist(b.kiteCell,b.hazards[1].p)>14*14,
+          "leave both ground effects when a clear exit exists");
+    b.nHazard=0;
+    b.nAttackers=0;
+    for(int i=0;i<20;i++)b.watchAttacker(2,{45,34},25,false,false);
+    b.watchAttacker(1,{58,34},18*18,true,true);
+    check(b.nAttackers==Logic::kThreatChecks&&b.attackers[0].actor==1,"boss retains priority in a bounded crowd scan");
+    actions[1]={1,0x800,0,0};actions[2]={};b.scanAttacks();
+    b.evaluateKiteAndDodge(false);
+    check(b.incomingThreat&&b.hasKiteAim&&b.kiteCell.x<40,"retreat from a close boss cast with no aim point");
+    b.nAttackers=0;b.scanAttacks();
+    b.snap.vitals.max_hp=100;b.peakPool=100;b.peakPoolAt=100810;
+    b.snap.vitals.current_hp=80;b.trackDamageBurst(100850);
+    b.evaluateKiteAndDodge(false);
+    check(b.tookDamageBurst&&!b.shouldDodge,"do not roll in an arbitrary direction without a threat or hazard");
+    b.snap.vitals.current_hp=20;b.snap.vitals.max_hp=0;
+    actions[1]={1,0x800,40,34};b.update(100900,true);
+    memset(b.grid.data,0,128*64);
+    for(int y=28;y<=40;++y)b.grid.data[y*64+20]=1;
+    b.evaluateKiteAndDodge(false);
+    check(b.hasKiteAim&&!b.shouldDodge&&ab(b.kiteCell.y-34)==5,"walk instead of rolling into a short gap");
+    memset(b.grid.data,0,128*64);
+    b.evaluateKiteAndDodge(false);
+    check(!b.hasKiteAim&&!b.shouldDodge,"no blind roll with every direction blocked");
+    memcpy(b.grid.data,cells,sizeof(cells));
+    h.read_actor_action=nullptr;h.entities.enumerate=enemies;b.detectCapabilities();
+    b.radius=60;
+}
+
 static ImGuiContext* newContext(){
     auto* ctx=ImGui::CreateContext();
     ImGui::SetCurrentContext(ctx);
@@ -653,6 +749,7 @@ extern "C" void StartChecks(){
     roomsMode=0;b.navMode=NavAuto;b.snap.area_change_counter++;roomRev=3;b.update(1100,true);
     check(!b.hasGoal&&!b.intent&&!b.route->state,"wait instead of exploring when no boss is known");
     checkAuto();
+    checkEvasion();
     BossRotation rotation{};
     bool sequence=true;
     for(const char* k="ERQQQRQQQR";*k;++k){
@@ -680,7 +777,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.4"),"DLL metadata 4.0.4");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.5"),"DLL metadata 4.0.5");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

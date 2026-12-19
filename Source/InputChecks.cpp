@@ -106,6 +106,24 @@ extern "C" void InputChecks(){
     if(clicks!=3)ExitProcess(20);
     tick(10400);
     if(clicks!=4)ExitProcess(21);
+    f.intent=2;f.evading=f.shouldDodge=f.hasKiteAim=true;f.kiteAimX=960;f.kiteAimY=300;
+    tick(11000);
+    if(w->input.pulsedKey!=w->cfg.dodgeKey||w->input.heldWasdMask!=InputDriver::kWasdW)ExitProcess(22);
+    f.intent=1;f.aimTier=3;f.evading=f.shouldDodge=false;
+    tick(11090);
+    if(w->input.heldCastKey||w->input.pulsedKey||w->input.heldWasdMask!=InputDriver::kWasdW)ExitProcess(23);
+    f.intent=2;f.evading=f.shouldDodge=true;f.kiteAimY=750;
+    tick(11200);
+    if(w->input.heldWasdMask!=InputDriver::kWasdS||w->dodgeCount!=1)ExitProcess(24);
+    w->cfg.inputMode=MoveClickToMove;
+    tick(11300);
+    if(!w->input.heldMoveKey||w->input.heldWasdMask||w->dodgeCount!=1)ExitProcess(25);
+    f.hasKiteAim=false;f.intent=0;tick(13000);
+    if(w->dodgeCount!=1||w->input.heldMoveKey)ExitProcess(26);
+    f.hasKiteAim=true;f.intent=2;tick(13100);
+    if(w->dodgeCount!=2||w->input.pulsedKey!=w->cfg.dodgeKey)ExitProcess(27);
+    w->toggledOn=false;tick(13110);
+    if(w->runningNow||w->input.pulsedKey||w->input.heldWasdMask)ExitProcess(28);
     w->workerRunning=false;
     DestroyPlugin(w);ExitProcess(0);
 }

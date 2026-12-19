@@ -5,7 +5,7 @@
 #include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="4.0.4";
+static constexpr char version[]="4.0.5";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -363,7 +363,8 @@ struct InputDriver {
 
         if(inputMode==MoveWasd){
             unsigned char dir=computeWasdMask(escapeX-playerX,escapeY-playerY,heldWasdMask);
-            if(dir)setWasdMask(dir);
+            if(!dir||!setWasdMask(dir)){releaseWasd();return false;}
+            lastWasdChangeAt=now;
             if(!sendKeyEvent(dodgeKey,false))return false;
             pulsedKey=dodgeKey;
             pulseReleaseAt=now+45;
@@ -928,7 +929,7 @@ struct Walker final : PluginV6 {
         postReload();
         syncEntityScanFlags();
         if(cfg.backgroundWorker)startWorker();
-        b.logInfo("Walker 4.0.4 enabled");
+        b.logInfo("Walker 4.0.5 enabled");
     }
 
     void OnDisable()override{
@@ -1173,7 +1174,7 @@ struct Walker final : PluginV6 {
             changed|=ImGui::SliderInt("HP+ES burst damage trigger###dodgeDmg",&cfg.dodgeDamagePct,3,50,"%d%%");
             changed|=ImGui::Checkbox("Dodge out of Ground Effects###dodgeHz",&cfg.dodgeOnHazard);
             ImGui::SameLine();
-            changed|=ImGui::Checkbox("Dodge incoming attacks / swarms###dodgeThr",&cfg.dodgeOnThreat);
+            changed|=ImGui::Checkbox("Evade aimed attacks, slams and swarms###dodgeThr",&cfg.dodgeOnThreat);
         }
         endCard();
         ImGui::Spacing();
@@ -1647,14 +1648,16 @@ struct Walker final : PluginV6 {
             return;
         }
 
-        // --- Safety Guard: Reactive Dodge Roll to avoid incoming damage / Ground Effects ---
-        if(cfg.navMode!=NavCombatOnly&&cfg.dodgeEnabled&&view.shouldDodge&&now>=nextDodgeAt){
-            float escX=view.hasKiteAim?view.kiteAimX:(2.f*ox-view.aimX);
-            float escY=view.hasKiteAim?view.kiteAimY:(2.f*oy-view.aimY);
-            if(input.dodgeRoll(liveSnap,cfg.inputMode,ox,oy,escX,escY,cfg.dodgeKey,now)){
+        // Let the roll start before another cast or movement command redirects it.
+        // Key releases, focus checks, loot handoff and manual stops still run above.
+        if(cfg.navMode!=NavCombatOnly&&lastDodgeAt&&now-lastDodgeAt<180)return;
+        if(cfg.navMode!=NavCombatOnly&&cfg.dodgeEnabled&&view.shouldDodge&&view.hasKiteAim&&
+           now>=nextDodgeAt&&view.scannedAt>=runStartedAt&&now<=view.scannedAt+100&&
+           fabsf(liveSnap.player.grid_x-view.player.x)<=4.f&&fabsf(liveSnap.player.grid_y-view.player.y)<=4.f){
+            if(input.dodgeRoll(liveSnap,cfg.inputMode,ox,oy,view.kiteAimX,view.kiteAimY,cfg.dodgeKey,now)){
                 pendingBoss=0; // dodge can interrupt a cast and also starts an ability
                 nextDodgeAt=now+(U64)cfg.dodgeCooldownMs;
-                lastDodgeAt=now;
+                lastDodgeAt=now;progressAt=0;hoverId=clickTarget=0;
                 ++dodgeCount;
                 postAckDodge(now);
                 return;
@@ -1947,6 +1950,14 @@ struct Walker final : PluginV6 {
         expPlaceStage=0;expApproachAt=0;
 
         // --- Priority 4: Walker Navigation & Ground Effect Evasion ---
+        if(view.intent==2&&view.evading&&view.hasKiteAim){
+            // A sidestep is not a stalled boss route. Bypass normal steering delay.
+            progressAt=0;
+            if(cfg.inputMode==MoveWasd)
+                input.walkWasd(ox,oy,view.kiteAimX,view.kiteAimY,now,true,true);
+            else input.walkTo(view.guards,liveSnap,ox,oy,view.kiteAimX,view.kiteAimY,'A'+cfg.move,now);
+            return;
+        }
         if(view.intent==2){
             U64 stallLimit=(cfg.inputMode==MoveWasd)?1400:1800;
             if(!progressAt||view.goalKind!=lastNavGoalKind||dist(anchor,view.player)>7*7){

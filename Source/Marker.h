@@ -162,7 +162,7 @@ static void drawWorldMarker(ImGuiContext* g,const PublishedFrame& b,const HostAb
     }
 
     // 2. Kiting / strafing / hazard evasion direction line during combat.
-    if(dl&&b.hasPlayerScreen&&b.hasKiteAim&&(b.needKite||b.inHazard||b.combatStrafe)){
+    if(dl&&b.hasPlayerScreen&&b.hasKiteAim&&(b.needKite||b.evading||b.combatStrafe)){
         ImU32 kCol=b.inHazard?IM_COL32(255,110,90,190):IM_COL32(110,215,255,155);
         dl->AddLine({b.playerScreenX,b.playerScreenY},{b.kiteAimX,b.kiteAimY},kCol,1.8f);
         dl->AddCircleFilled({b.kiteAimX,b.kiteAimY},4.f,kCol,12);
@@ -276,8 +276,8 @@ static void drawHudWindow(void* pluginToken,const PublishedFrame& b,const HostAb
                                running?(b.intent==4?"LOOTING":
                                         b.intent==5?"EXPEDITION":
                                         b.intent==3?"INTERACTING":
-                                        b.intent==1?(b.needKite||b.inHazard||b.combatStrafe?"KITING":"COMBAT"):
-                                        b.intent==2?(b.inHazard?"EVADING":"WALKING"):"ACTIVE"):
+                                        b.intent==1?(b.needKite||b.evading||b.combatStrafe?"KITING":"COMBAT"):
+                                        b.intent==2?(b.evading?"EVADING":"WALKING"):"ACTIVE"):
                                holdReason?"PAUSED":"STANDBY";
         if(running&&moveTag&&moveTag[0]){
             ImGui::TextColored(pillCol,"%s [%s]",stateText,moveTag);

@@ -1,4 +1,19 @@
-Walker 4.0.4     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 4.0.5     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 4.0.5
+- Walker checks up to 12 hostile actors within 80 cells for incoming casts,
+  including enemies outside your attack range. Bosses get priority in crowds.
+- Walker sidesteps aimed attacks, backs away from close slams and checks the
+  escape path for ground effects. It prefers to leave overlapping hazards.
+  If no clear exit exists, it favors a step with less exposure.
+- During an imminent attack Walker can interrupt casting, interactions or
+  travel. It can sidestep during roll cooldown and in tight spaces. A roll
+  gets 180 ms to start before Walker resumes casting or redirects movement.
+- Keep Auto Dodge Roll and Evade aimed attacks, slams and swarms enabled.
+  Combat Assist Only still disables movement. Your cooldown settings carry over.
+- Windows tests under Wine covered simulated attacks, hazards and both input
+  modes. Live gameplay is untested. The SDK reports ability flags and target
+  cells. These signals cannot identify every attack or predict exact hit timing.
 
 What's new in 4.0.4
 - Auto checks for enabled encounters in every direction. It can detour around
@@ -421,7 +436,7 @@ What's new in 2.0.0
 Installation
 1. Exit POEFixer. Update via Plugins -> Plugin Manager / Add from GitHub, or
    extract Walker.zip alongside Fixer.exe so the DLL is at Plugins\Walker\Walker.dll.
-2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 4.0.4 in Settings.
+2. Start POEFixer, enable Walker in Plugins, and confirm WALKER 4.0.5 in Settings.
 3. Choose WASD (default) or Click to Move, verify Primary spell (default Q),
    Toggle to run (default F8), Emergency stop (default F10), Dodge Roll (Space),
    and Auto-Interact categories.
