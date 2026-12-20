@@ -1,4 +1,16 @@
-Walker 4.0.7     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 4.0.8     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 4.0.8
+- Fixed chest, Supplies and Essence aim height calibration by auto-detecting
+  whether +Z or -Z projects upward on screen, preventing aim points from
+  dropping below the chest under negative-Z-up projections.
+- Expanded hover probing from 3 repeated vertical points to 6 distinct points
+  covering the chest body, upper lid, floating SUPPLIES label above the chest,
+  base and left/right offsets, while keeping hover reach steady (14 cells for
+  the first 4 probes) so large Supplies prop footprints do not interrupt
+  probing.
+- Windows tests under Wine verified negative-Z-up projection calibration and
+  all 6 distinct probe points on Supplies. Live gameplay is untested.
 
 What's new in 4.0.7
 - The Walker HUD and overlay visuals (range rings, map route, and world

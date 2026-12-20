@@ -377,6 +377,27 @@ static void checkAuto(){
     check(b.intent==3&&b.interactId==79&&b.aimY<440,"blue Supplies wagon body aim");
     scenario=Rare;b.update(51600,true);
     check(b.intent==3&&b.interactId==79,"rare Supplies wagon");
+    {
+        auto savedW2S=h.render.world_to_screen;
+        h.render.world_to_screen=[](float x,float y,float z,float* sx,float* sy){*sx=x+300;*sy=y+100+z;return 1;};
+        b.localProjMode=0;
+        EntityInfoAbi sup{};sup.is_valid=1;sup.id=790;sup.entity_type=PSDK_ENTITY_TYPE_RENDERABLE;
+        sup.rarity=2;sup.grid_x=17;sup.grid_y=34;sup.world_x=170;sup.world_y=340;sup.model_bounds_z=60.f;
+        sup.path_addr=(uintptr_t)"Metadata/League/Supplies/Wagon";
+        ComponentAddressesAbi sc{};sc.targetable=1;
+        float px[6]={},py[6]={};
+        bool allDistinct=true;
+        for(int a=0;a<6;++a){
+            b.nInteract=0;b.scanNow=51610+a*10;
+            b.tryAddInteract(&sup,&sc,{17,34},49,true,InteractChest,true,2);
+            px[a]=b.interacts[0].x;py[a]=b.interacts[0].y;
+            for(int j=0;j<a;++j)if(fabsf(px[a]-px[j])<1.f&&fabsf(py[a]-py[j])<1.f)allDistinct=false;
+            if(a<5)b.recordInteractAttempt(790,51610+a*10,true);
+        }
+        check(py[0]<440.f&&py[1]<py[0]&&py[2]<py[1],"auto-detect screen-up Z direction for Supplies chest and label");
+        check(allDistinct&&px[4]>px[0]&&px[5]<px[0],"probe six distinct body, label, base and lateral points on Supplies");
+        h.render.world_to_screen=savedW2S;
+    }
     scenario|=Opened;b.update(51700,true);
     check(b.intent!=3,"skip opened Supplies");
     scenario=Box;b.update(51800,true);
@@ -838,7 +859,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.7"),"DLL metadata 4.0.7");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.8"),"DLL metadata 4.0.8");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);

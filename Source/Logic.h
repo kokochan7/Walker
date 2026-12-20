@@ -1751,17 +1751,28 @@ struct Logic {
 
     void tryAddInteract(const EntityInfoAbi* e,const ComponentAddressesAbi* c,Cell p,int d,bool inRange,int kind,bool highVal,int rarity=0){
         float sx=0,sy=0;
-        // Aim at the model body. Retry lower and higher when an object remains unopened.
-        int attempt=(kind==InteractChest||kind==InteractEssence)?interactAttempts(e->id,scanNow):0;
-        float z=e->world_z;
-        if((kind==InteractChest||kind==InteractEssence)&&attempt%3!=2&&
-           e->model_bounds_z>0.f&&e->model_bounds_z<500.f)
-            z+=e->model_bounds_z*(attempt%3==0?.45f:.72f);
-        bool projected=worldToScreenFast(e->world_x,e->world_y,z,sx,sy);
-        if(projected&&(kind==InteractChest||kind==InteractEssence)&&
-           !(e->model_bounds_z>0.f&&e->model_bounds_z<500.f)){
-            float offset=kind==InteractEssence?26.f:14.f;
-            sy-=offset*(snap.screen_height/1080.f)*(attempt%3==0?1.f:attempt%3==1?1.7f:0.f);
+        bool projected=worldToScreenFast(e->world_x,e->world_y,e->world_z,sx,sy);
+        // Probe 6 distinct points across the model body, floating label, base and sides.
+        // Auto-detect whether +Z or -Z projects upward on screen so aim never drops underground.
+        if(projected&&(kind==InteractChest||kind==InteractEssence)){
+            int attempt=interactAttempts(e->id,scanNow);
+            float scale=snap.screen_height>0?(snap.screen_height/1080.f):1.f;
+            float upPx=(kind==InteractEssence?56.f:32.f)*scale;
+            if(e->model_bounds_z>0.f&&e->model_bounds_z<500.f){
+                float tx=0,ty=0;
+                if(worldToScreenFast(e->world_x,e->world_y,e->world_z+e->model_bounds_z,tx,ty)){
+                    if(ty>sy)worldToScreenFast(e->world_x,e->world_y,e->world_z-e->model_bounds_z,tx,ty);
+                    if(sy-ty>=4.f)upPx=clampf(sy-ty,16.f*scale,140.f*scale);
+                }
+            }
+            switch(attempt%6){
+                case 0: sy-=upPx*0.45f; break;
+                case 1: sy-=upPx*0.80f; break;
+                case 2: sy-=(upPx*1.25f>46.f*scale?upPx*1.25f:46.f*scale); break;
+                case 3: break;
+                case 4: sx+=26.f*scale; sy-=upPx*0.45f; break;
+                case 5: sx-=26.f*scale; sy-=upPx*0.45f; break;
+            }
         }
         bool hasSafeScreen=projected&&safePoint(sx,sy);
 

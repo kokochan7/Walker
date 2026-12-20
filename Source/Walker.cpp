@@ -5,7 +5,7 @@
 #include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="4.0.7";
+static constexpr char version[]="4.0.8";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -1781,7 +1781,7 @@ struct Walker final : PluginV6 {
             }else{
                 int attempts=view.interactAttemptsCur;
                 bool precise=view.interactKind==InteractEssence||view.interactKind==InteractChest;
-                int effClickDist=precise?(attempts>=2?8:13):(attempts>=2?10:Logic::kInteractClickDist);
+                int effClickDist=precise?(attempts>=4?10:14):(attempts>=2?10:Logic::kInteractClickDist);
                 const int clickDistSq=effClickDist*effClickDist;
                 if(view.interactHasDirectScreen&&view.interactDistSq<=clickDistSq&&!view.interactNeedsRoute){
                     interactApproachId=0;
