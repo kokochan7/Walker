@@ -1,4 +1,12 @@
-Walker 4.0.6     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 4.0.7     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 4.0.7
+- The Walker HUD and overlay visuals (range rings, map route, and world
+  markers) now hide automatically when you alt-tab out of Path of Exile 2 or
+  minimize the game window, and reappear when you return to the game.
+- Windows tests under Wine verified foreground visibility, hiding on alt-tab
+  and minimize, and restoring when returning to the game. Live gameplay is
+  untested.
 
 What's new in 4.0.6
 - Auto now explores the full map, clears non-boss monster packs and completes

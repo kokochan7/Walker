@@ -5,7 +5,7 @@
 #include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="4.0.6";
+static constexpr char version[]="4.0.7";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -1990,20 +1990,23 @@ struct Walker final : PluginV6 {
         SnapshotAbi liveSnap{};
         tick(now,liveSnap);
 
-        bool inWorld=liveSnap.is_attached&&liveSnap.game_state==PSDK_GAME_STATE_IN_GAME&&
-                     liveSnap.is_window_valid&&liveSnap.player.is_valid&&!liveSnap.is_skill_tree_visible;
+        bool separateMenu=(settingsGui!=nullptr&&overlayGui!=nullptr&&settingsGui!=overlayGui);
+        bool inGameMenu=!separateMenu&&b.h->game.is_menu_visible()!=0;
+        bool gameVisible=liveSnap.is_attached&&liveSnap.is_window_valid&&
+                         (liveSnap.game_window_foreground!=0||inGameMenu);
+        bool inWorld=gameVisible&&liveSnap.game_state==PSDK_GAME_STATE_IN_GAME&&
+                     liveSnap.player.is_valid&&!liveSnap.is_skill_tree_visible;
         if(cfg.showRanges&&inWorld&&view.seq>0){
             drawRangeRings(view,b.h);
         }
 
-        bool separateMenu=(settingsGui!=nullptr&&overlayGui!=nullptr&&settingsGui!=overlayGui);
-        bool overlayMenuBlocking=!separateMenu&&(now<settingsUntil||b.h->game.is_menu_visible()!=0);
-        if(view.inMap&&view.active()&&!overlayMenuBlocking){
+        bool overlayMenuBlocking=!separateMenu&&(now<settingsUntil||inGameMenu);
+        if(gameVisible&&view.inMap&&view.active()&&!overlayMenuBlocking){
             if(cfg.mapRoute)drawMapRoute(view,b.h);
             if(cfg.preview&&(view.intent||view.nHazard>0))drawWorldMarker(gui,view,b.h);
         }
 
-        if(cfg.showHud&&liveSnap.is_attached){
+        if(cfg.showHud&&gameVisible){
             char runLbl[16]={};
             const char* runTxt=Hotkeys::label(bind.run,runLbl);
             int oldX=cfg.hudX,oldY=cfg.hudY;
@@ -2011,6 +2014,8 @@ struct Walker final : PluginV6 {
             bool recentDodge=(lastDodgeAt>0&&now>=lastDodgeAt&&now-lastDodgeAt<450);
             drawHudWindow(this,view,b.h,cfg,fallbackHudMoving,armed,runningNow,cfg.toggleMode,toggledOn,recentDodge,holdReason,runTxt,moveTag);
             if(!cfg.showHud||cfg.hudX!=oldX||cfg.hudY!=oldY)SaveSettings();
+        }else{
+            fallbackHudMoving=false;
         }
     }
 };
