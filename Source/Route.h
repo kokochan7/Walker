@@ -15,7 +15,7 @@ struct Grid{
     unsigned char* coarse=nullptr;
     int cw=0,ch=0;
 
-    // Coarse 16x16 chunks for Clear Monsters: 0=unvisited, 1=visited, 2=avoided/stalled.
+    // Coarse 16x16 chunk exploration map: 0=unvisited walkable, 1=visited, 2=avoided/stalled, 3=unwalkable void.
     unsigned char* visited=nullptr;
     int vw=0,vh=0;
 
@@ -101,6 +101,24 @@ struct Grid{
         if(vw<1||vh<1)return;
         visited=(unsigned char*)calloc((size_t)vw*(size_t)vh,1);
         if(!visited){vw=vh=0;return;}
+        const int rowBytes=w/2;
+        for(int cy=0;cy<vh;++cy){
+            const int y0=cy*16,y1=low(h-1,y0+15);
+            for(int cx=0;cx<vw;++cx){
+                const int x0=cx*16,x1=low(w-1,x0+15);
+                const int bx0=x0/2,bx1=x1/2;
+                const unsigned char lastMask=(x1&1)?0xFFu:0x0Fu;
+                bool anyWalkable=false;
+                for(int y=y0;y<=y1&&!anyWalkable;++y){
+                    const unsigned char* row=data+(size_t)y*(size_t)rowBytes;
+                    for(int bx=bx0;bx<=bx1;++bx){
+                        unsigned char v=(bx<bx1)?row[bx]:(row[bx]&lastMask);
+                        if(v){anyWalkable=true;break;}
+                    }
+                }
+                if(!anyWalkable)visited[cy*vw+cx]=3;
+            }
+        }
     }
 
     void markVisited(Cell p,int radiusCells=62){
@@ -135,6 +153,77 @@ struct Grid{
         if(!visited)return false;
         int cx=p.x/16,cy=p.y/16;
         return cx>=0&&cx<vw&&cy>=0&&cy<vh&&visited[cy*vw+cx]!=0;
+    }
+
+    // Find best unvisited walkable frontier chunk while minimizing backtracking:
+    // prefers large unexplored regions (more unvisited neighbor chunks) and chunks ahead of the
+    // player's current travel heading rather than U-turning for tiny 1-chunk slivers behind them.
+    bool findFrontier(Cell player,Cell& out,float headX=0.f,float headY=0.f)const{
+        return findFrontier(player,out,headX,headY,[](Cell){return true;});
+    }
+
+    template<class Accept>
+    bool findFrontier(Cell player,Cell& out,float headX,float headY,Accept accept)const{
+        if(!visited||!data)return false;
+        float bestScore=1e18f;
+        Cell best{};
+        bool found=false;
+        int px=player.x/16,py=player.y/16;
+        float hLen=sqrtf(headX*headX+headY*headY);
+        bool hasHeading=(hLen>0.25f);
+        float hnx=hasHeading?(headX/hLen):0.f;
+        float hny=hasHeading?(headY/hLen):0.f;
+
+        for(int cy=0;cy<vh;++cy){
+            for(int cx=0;cx<vw;++cx){
+                if(visited[cy*vw+cx]!=0)continue;
+                int dcx=cx-px,dcy=cy-py;
+                int d2=sq(dcx)+sq(dcy);
+                if(d2<4)continue; // skip chunks already inside immediate reveal radius
+                float dChunk=sqrtf((float)d2);
+                if(found&&dChunk*0.42f>=bestScore)continue;
+
+                int unvisNbr=0;
+                for(int ny=high(0,cy-1);ny<=low(vh-1,cy+1);++ny){
+                    for(int nx=high(0,cx-1);nx<=low(vw-1,cx+1);++nx){
+                        if((nx!=cx||ny!=cy)&&visited[ny*vw+nx]==0)++unvisNbr;
+                    }
+                }
+
+                float score=dChunk;
+                if(unvisNbr>=5)score*=0.62f;
+                else if(unvisNbr>=3)score*=0.78f;
+                else if(unvisNbr==0)score*=1.75f;
+
+                if(hasHeading){
+                    float dot=((float)dcx*hnx+(float)dcy*hny)/dChunk;
+                    score*=(1.0f-0.32f*dot);
+                }
+
+                if(score>=bestScore)continue;
+                Cell c{low(w-1,cx*16+8),low(h-1,cy*16+8)};
+                if((walk(c)||snapChunk(cx*16,cy*16,c))&&accept(c)){
+                    bestScore=score;best=c;found=true;
+                }
+            }
+        }
+        if(found)out=best;
+        return found;
+    }
+
+    bool snapChunk(int x0,int y0,Cell& out)const{
+        int x1=low(w-1,x0+15),y1=low(h-1,y0+15);
+        for(int y=y0+2;y<=y1;y+=3){
+            for(int x=x0+2;x<=x1;x+=3){
+                if(walk({x,y})){out={x,y};return true;}
+            }
+        }
+        for(int y=y0;y<=y1;++y){
+            for(int x=x0;x<=x1;++x){
+                if(walk({x,y})){out={x,y};return true;}
+            }
+        }
+        return false;
     }
 
     // Expanding ring search: exits as soon as the nearest ring finds a walkable cell.

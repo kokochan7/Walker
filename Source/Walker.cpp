@@ -5,7 +5,7 @@
 #include "PickMyLoot.h"
 #include "Marker.h"
 
-static constexpr char version[]="4.0.5";
+static constexpr char version[]="4.0.6";
 
 // Lifecycle order follows the eight virtual entries in SDK v6 PluginSDK.h.
 // Services and all data structures use the SDK's C ABI directly.
@@ -1241,7 +1241,7 @@ struct Walker final : PluginV6 {
         changed|=ImGui::Checkbox("Breach (stand on starter, fight waves & open Clasped Hands)###mechBreach",&cfg.mechBreach);
         ImGui::SameLine(0.f,16.f);
         changed|=ImGui::Checkbox("Ritual (activate Altars)###mechRitual",&cfg.mechRitual);
-        changed|=ImGui::Checkbox("Delirium (walk through Mirrors)###mechDelirium",&cfg.mechDelirium);
+        changed|=ImGui::Checkbox("Delirium (stand on Mirrors to activate)###mechDelirium",&cfg.mechDelirium);
         ImGui::SameLine(0.f,16.f);
         changed|=ImGui::Checkbox("Abyss (trigger cracks & Troves)###mechAbyss",&cfg.mechAbyss);
         changed|=ImGui::Checkbox("Incursion / Vaal Temple devices###mechIncursion",&cfg.mechIncursion);
@@ -1264,9 +1264,9 @@ struct Walker final : PluginV6 {
             input.releaseAll();
             changed=true;
         }
-        const char* modes="Auto (Boss route with map content)\0Boss Rush Only\0Clear Monsters\0Combat Assist Only\0";
+        const char* modes="Auto (Full map content before boss)\0Boss Rush Only\0Clear Monsters\0Combat Assist Only\0";
         changed|=ImGui::Combo("Navigation mode###navMode",&cfg.navMode,modes);
-        if(cfg.navMode==NavAuto)ImGui::TextDisabled("Handles nearby content in any direction, then resumes the boss route.");
+        if(cfg.navMode==NavAuto)ImGui::TextDisabled("Explores the map, completes encounters and clears packs before heading to the boss.");
         changed|=ImGui::SliderInt("Path look ahead###look",&cfg.look,8,48,"%d cells");
         changed|=ImGui::Checkbox("Restrict to endgame maps only (Map*)###endgameOnly",&cfg.endgameOnly);
         if(ImGui::Checkbox("Background scan worker thread (offload scanning & A* from render FPS)###bgWorker",&cfg.backgroundWorker)){
@@ -1769,9 +1769,9 @@ struct Walker final : PluginV6 {
             progressAt=0;
             expPlaceStage=0;expApproachAt=0;
 
-            // Breach activation is timed in Logic after reaching the actual center.
+            // Breach and Delirium activation are timed in Logic after reaching the center.
             if(isWalkOverKind(view.interactKind)){
-                if(view.interactKind!=InteractBreach&&view.interactDistSq<=10*10){
+                if(view.interactKind!=InteractBreach&&view.interactKind!=InteractDelirium&&view.interactDistSq<=10*10){
                     input.releaseMove();
                     postInteractIgnore(view.interactId,now,15000);
                     interactApproachId=0;interactApproachAt=0;interactStartAt=0;
@@ -1850,7 +1850,7 @@ struct Walker final : PluginV6 {
                     interactAnchor=view.player;
                     interactApproachAt=now;
                 }
-                if(now-interactApproachAt>=2000||now-interactStartAt>=8000){
+                if(now-interactApproachAt>=2000||now-interactStartAt>=25000){
                     input.releaseMove();
                     postInteractIgnore(view.interactId,now,view.interactHighValue?25000ULL:60000ULL);
                     interactApproachId=0;

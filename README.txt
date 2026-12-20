@@ -1,4 +1,22 @@
-Walker 4.0.5     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+Walker 4.0.6     |     Native x64 DLL for POEFixer SDK v6 and ImGui 19300
+
+What's new in 4.0.6
+- Auto now explores the full map, clears non-boss monster packs and completes
+  enabled map encounters outside the boss area before heading to the boss.
+  Distant encounter approaches allow up to 25 seconds while making progress
+  (still aborting after 2 seconds if stalled) and track up to 24 candidates.
+- Delirium Mirrors now walk all the way onto the mirror (within 4 cells) and
+  stand on it for 1.2 seconds (or until the mirror disappears) to activate,
+  re-approaching automatically if displaced during activation.
+- Improved attack evasion: monitors up to 16 hostile actors (prioritizing
+  bosses then elites), catches projectiles aimed short or past the player
+  along the cast line, detects wider boss slams (26c) and close non-elite
+  attacks (12c), penalizes dodging into projectile corridors or toward the
+  attacker, permits dodge rolls in medium corridors (9c+), and triggers
+  evasive retreats when swarmed (3+ close enemies) or at low HP+ES (<45%).
+- Windows tests under Wine covered full-map exploration before boss, Delirium
+  Mirror dwell activation, expanded attack evasion and 29 simulated input
+  checks. Live gameplay is untested.
 
 What's new in 4.0.5
 - Walker checks up to 12 hostile actors within 80 cells for incoming casts,

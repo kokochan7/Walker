@@ -124,6 +124,15 @@ extern "C" void InputChecks(){
     if(w->dodgeCount!=2||w->input.pulsedKey!=w->cfg.dodgeKey)ExitProcess(27);
     w->toggledOn=false;tick(13110);
     if(w->runningNow||w->input.pulsedKey||w->input.heldWasdMask)ExitProcess(28);
+    // Delirium Mirror at 9 cells must keep walking onto the mirror rather than ignoring early.
+    w->cfg.inputMode=MoveWasd;w->toggledOn=true;
+    f.intent=3;f.interactKind=InteractDelirium;f.interactId=90;f.interactDistSq=9*9;
+    f.interactApproachX=1300;f.interactApproachY=500;f.hasInteractApproachScreen=true;
+    f.evading=f.shouldDodge=false;
+    int prevCmds=w->cmd.nIntCmd;
+    tick(13300);
+    if(!w->input.heldWasdMask||w->cmd.nIntCmd!=prevCmds)ExitProcess(29);
+    w->toggledOn=false;tick(13310);
     w->workerRunning=false;
     DestroyPlugin(w);ExitProcess(0);
 }

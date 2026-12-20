@@ -165,11 +165,19 @@ static void checkAuto(){
     h.entities.enumerate=mapEntities;
     b.navMode=NavAuto;
     b.radius=45;
+    scenario=Boss|Pack;b.update(1190,true);
+    check(b.goalKind==GoalMonster&&b.hasDensePack&&b.intent==2,
+          "Auto clears loaded non-boss packs before heading to the boss");
+    scenario=Boss;b.update(1195,true);
+    check(b.goalKind==GoalFrontier&&b.intent==2&&b.outsideBossArea(b.goal),
+          "Auto explores unexplored map outside the boss area before routing to the boss");
+    // Mark map chunks visited to verify Auto transitions cleanly to the boss once map is explored.
+    memset(b.grid.visited,1,(size_t)b.grid.vw*(size_t)b.grid.vh);
     scenario=Boss;b.update(1200,true);
     check(b.hasLiveBoss&&b.intent==2&&b.goalKind==GoalLiveBoss&&b.goal.x==63,
-          "route directly to a visible out-of-range boss");
+          "route to a visible out-of-range boss after map exploration finishes");
     scenario=Boss|Pack;b.update(1300,true);
-    check(b.goalKind==GoalLiveBoss&&!b.hasNearestMonster&&b.intent==2,"skip distant packs beyond the boss");
+    check(b.goalKind==GoalMonster&&b.intent==2,"clear remaining non-boss pack before engaging boss");
     scenario=Boss|Breach|Side;b.update(1300,true);
     check(b.nInteract&&b.interacts[0].directLos,"detect a reachable Breach 36 cells beside the path");
     check(b.intent==3&&b.interactKind==InteractBreach,"Auto takes the side Breach while a boss is known");
@@ -182,8 +190,8 @@ static void checkAuto(){
     check(b.intent==3&&b.interactId==79&&b.nProbes==2&&b.probes[0].decision&&
           !strcmp(b.probes[0].decision,"No target data"),"unverifiable Chest does not block reachable Supplies");
     scenario=Boss|Blue;b.update(1303,true);
-    check(b.intent==3&&b.interactId==79&&b.goalKind==GoalLiveBoss&&!b.interactNeedsRoute,
-          "select blue Supplies 29 cells beside the route without replacing the boss path");
+    check(b.intent==3&&b.interactId==79&&!b.interactNeedsRoute,
+          "select blue Supplies 29 cells beside the route");
     auto& wall=b.grid.data[45*64+5];
     auto& wall2=b.grid.data[46*64+5];
     wall=wall2=0;b.approaches[79%32]={};
@@ -286,7 +294,7 @@ static void checkAuto(){
     b.candCount=0;b.addCandidate({104,104},GoalAreaRoom);
     scenario=Pack;
     b.update(6300,true);
-    check(b.goalKind==GoalAreaRoom&&b.intent==2,"head for known boss room despite loaded packs");
+    check(b.goalKind==GoalMonster&&b.intent==2,"clear loaded pack outside boss room before heading to boss");
     scenario=0;
     struct Encounter {const char* path;int kind;const char* label;};
     Encounter stops[]={
@@ -309,7 +317,7 @@ static void checkAuto(){
     check(b.goalKind==GoalAreaRoom&&b.intent==2,"resume the boss room route after side content");
     b.candCount=0;b.addCandidate({103,34},GoalTile);
     scenario=Ritual;b.update(6350,true);
-    check(b.goalKind==GoalTile&&b.intent==3&&b.interactId==75,"visit content on a boss tile route");
+    check(b.intent==3&&b.interactId==75,"visit content on a boss tile route");
     b.snap.player.grid_x=50;b.snap.player.world_x=500;
     b.update(6375,true);
     check(b.intent==3&&b.interactId==75,"a nearby unactivated Ritual is eligible behind the player");
@@ -394,7 +402,7 @@ static void checkAuto(){
     h.components.enumerate_buffs=nullptr;
     scenario=OtherUnique|Pack;b.update(58000,true);
     check(b.intent==1&&b.aimTier==1&&!b.hasLiveBoss&&!b.foughtBoss,"ordinary unique skips boss rotation and pit lock");
-    check(!b.nMobNodes&&!b.hasDensePack,"Auto skips pack collection and scoring");
+    check(b.nMobNodes>=3,"Auto collects non-boss packs for map clearing");
     scenario=Boss|Close;b.update(58100,true);
     scenario=Boss|DeadBoss|OtherUnique|Loot;b.update(58200,true);
     check(b.intent==1&&b.aimId==82&&b.bossDropDeadline,"defend during boss pickup without losing the wait");
@@ -422,31 +430,62 @@ static void checkAuto(){
     check(b.breachActive&&b.intent==1&&b.waveSeen,"recognize Breach monster and fight wave");
     scenario=Enemy;b.update(94000,true);
     check(b.breachUntil==95000,"other pack does not prolong an active Breach");
-    b.snap.area_change_counter++;scenario=Detonator;b.update(96000,true);
-    b.expPlanReady=true;b.expPlanCount=1;b.expPlan[0]={21,34};
-    b.update(96100,true);
-    check(b.intent==5&&b.expAction==1,"Expedition placement planned");
-    b.expeditionInput(1,96100);b.update(96600,true);
-    check(!b.expPlanPlaced&&b.expPending,"placement waits for evidence");
-    scenario|=Charge;b.update(96800,true);
-    check(b.expPlanPlaced==1&&!b.expPending&&b.expAction==2,"verify new explosive at planned cell");
-    b.expeditionInput(2,96800);b.update(97000,true);
-    check(!b.expDetonated,"input alone does not confirm detonation");
-    scenario|=Opened;b.update(97200,true);
-    check(!b.expDetonated,"one inactive detonator sample is insufficient");
+    // Delirium Mirror: walk onto center (<=4c), dwell >=1.2s, retry if displaced, or finish when mirror vanishes.
+    b.snap.area_change_counter++;scenario=0;
+    extraPath="Metadata/Delirium/Mirror";proximityOnly=true;
+    b.snap.player.grid_x=10;b.snap.player.world_x=100;b.snap.player.grid_y=66;b.snap.player.world_y=660;
+    b.update(95100,true);
+    check(b.intent==3&&b.interactKind==InteractDelirium&&b.interactDistSq==81&&!b.deliriumId,
+          "walk closer to Delirium Mirror at nine cells instead of ignoring early");
+    b.snap.player.grid_y=74;b.snap.player.world_y=740;
+    b.update(95200,true);
+    check(!b.intent&&b.deliriumId==90,"stop on Delirium Mirror to activate");
+    b.update(95800,true);
+    check(!b.intent&&b.deliriumId==90,"hold position on Delirium Mirror during activation dwell");
+    b.snap.player.grid_y=64;b.snap.player.world_y=640;
+    b.update(95900,true);
+    check(!b.deliriumId&&b.intent==3&&b.interactKind==InteractDelirium,"re-approach Delirium Mirror if displaced before activation");
+    b.snap.player.grid_y=74;b.snap.player.world_y=740;
+    b.update(96000,true);
+    check(!b.intent&&b.deliriumId==90,"re-enter Delirium Mirror dwell");
+    b.update(97300,true);
+    check(!b.deliriumId&&b.isInteractIgnored(90,97300),"complete Delirium Mirror activation after 1.2s dwell");
+    b.snap.area_change_counter++;
+    b.update(97400,true);
+    check(!b.intent&&b.deliriumId==90,"enter fresh Delirium Mirror dwell");
+    extraPath=nullptr;proximityOnly=false;
     b.update(97500,true);
+    check(!b.intent&&b.deliriumId==90,"brief mirror absence waits before finishing");
+    b.update(97850,true);
+    check(!b.deliriumId&&b.isInteractIgnored(90,97850),"finish Delirium dwell once mirror disappears");
+    b.snap.player.grid_x=10;b.snap.player.world_x=100;b.snap.player.grid_y=34;b.snap.player.world_y=340;
+    b.snap.area_change_counter++;scenario=Detonator;b.update(98000,true);
+    b.expPlanReady=true;b.expPlanCount=1;b.expPlan[0]={21,34};
+    b.update(98100,true);
+    check(b.intent==5&&b.expAction==1,"Expedition placement planned");
+    b.expeditionInput(1,98100);b.update(98600,true);
+    check(!b.expPlanPlaced&&b.expPending,"placement waits for evidence");
+    scenario|=Charge;b.update(98800,true);
+    check(b.expPlanPlaced==1&&!b.expPending&&b.expAction==2,"verify new explosive at planned cell");
+    b.expeditionInput(2,98800);b.update(99000,true);
+    check(!b.expDetonated,"input alone does not confirm detonation");
+    scenario|=Opened;b.update(99200,true);
+    check(!b.expDetonated,"one inactive detonator sample is insufficient");
+    b.update(99500,true);
     check(b.expDetonated,"verify sustained detonator state transition");
-    b.snap.area_change_counter++;scenario=0;b.update(98000,true);
-    b.expeditionInput(-1,98000);
-    check(!b.expPlanPlaced&&!b.expDetonated&&b.expBlockedUntil>98000,"blocked Expedition defers without false success");
-    scenario=Pack|Chest|Side;b.update(98100,true);
-    check(!b.hasGoal&&b.intent==3&&b.interactId==71,"handle nearby content without a boss location");
-    scenario=Pack;b.update(98150,true);
-    check(!b.hasGoal&&!b.intent&&!b.route->state,"no exploration or pack chase after content");
+    b.snap.area_change_counter++;scenario=0;b.update(100000,true);
+    b.expeditionInput(-1,100000);
+    check(!b.expPlanPlaced&&!b.expDetonated&&b.expBlockedUntil>100000,"blocked Expedition defers without false success");
+    scenario=Pack|Chest|Side;b.update(100100,true);
+    check(b.intent==3&&b.interactId==71,"handle nearby content without a boss location");
+    scenario=Pack;b.update(100150,true);
+    check(b.goalKind==GoalMonster&&b.hasDensePack&&b.intent==2,"Auto clears packs after nearby content");
+    scenario=0;b.update(100180,true);
+    check(b.goalKind==GoalFrontier&&b.intent==2,"Auto explores remaining map chunks after packs");
     b.navMode=NavClear;
-    scenario=Pack;b.update(98200,true);
+    scenario=Pack;b.update(100200,true);
     check(b.goalKind==GoalMonster&&b.hasDensePack&&b.intent==2,"Clear Monsters retains loaded pack navigation");
-    scenario=0;b.update(98300,true);
+    scenario=0;b.update(100300,true);
     check(!b.intent&&!b.hasGoal&&!b.route->state,"Clear Monsters stops when no monster remains");
     b.setGoal({95,34},GoalMonster);b.recoverFromStall();
     check(!b.hasGoal&&b.grid.chunkAvoided({95,34}),"avoid stalled monster destination in Clear mode");
@@ -518,6 +557,9 @@ static void checkEvasion(){
     actions[1]={1,0x800,10,34};
     b.update(100100,true);
     check(b.incomingThreat&&b.intent==2,"detect an ability aimed past the player");
+    actions[1]={1,0x800,75,34};
+    b.update(100150,true);
+    check(b.incomingThreat&&b.intent==2&&b.kiteCell.x<=40,"detect a projectile aimed short along the ray toward the player");
     secondCaster=true;actions[2]={1,0x800,40,34};
     b.update(100200,true);
     check(b.nAttacks==2&&ab(b.kiteCell.x-40)>=8&&ab(b.kiteCell.y-34)>=8,
@@ -557,13 +599,32 @@ static void checkEvasion(){
     actions[1]={1,0x800,0,0};actions[2]={};b.scanAttacks();
     b.evaluateKiteAndDodge(false);
     check(b.incomingThreat&&b.hasKiteAim&&b.kiteCell.x<40,"retreat from a close boss cast with no aim point");
+    b.nAttackers=0;
+    b.watchAttacker(1,{64,34},24*24,true,true);
+    actions[1]={1,0x800,0,0};b.scanAttacks();
+    b.evaluateKiteAndDodge(false);
+    check(b.incomingThreat&&b.shouldDodge&&b.kiteCell.x<40,"evade a wide boss slam at 24 cells");
+    b.nAttackers=0;
+    b.watchAttacker(1,{50,34},10*10,false,false);
+    actions[1]={1,0x800,0,0};b.scanAttacks();
+    b.evaluateKiteAndDodge(false);
+    check(b.incomingThreat&&b.shouldDodge&&b.kiteCell.x<40,"evade a close non-elite monster attack");
     b.nAttackers=0;b.scanAttacks();
     b.snap.vitals.max_hp=100;b.peakPool=100;b.peakPoolAt=100810;
     b.snap.vitals.current_hp=80;b.trackDamageBurst(100850);
     b.evaluateKiteAndDodge(false);
     check(b.tookDamageBurst&&!b.shouldDodge,"do not roll in an arbitrary direction without a threat or hazard");
+    b.snap.vitals.current_hp=35;b.trackDamageBurst(100880);
+    b.closestEnemyDistSq=18*18;b.nHit=1;b.hits[0].p={58,34};b.hits[0].tier=2;
+    b.evaluateKiteAndDodge(true);
+    check(b.lowVital&&b.evading&&b.shouldDodge&&b.kiteCell.x<40,"evade and retreat when low HP+ES with nearby enemy");
+    b.nHit=0;b.closestEnemyDistSq=0x3fffffff;
     b.snap.vitals.current_hp=20;b.snap.vitals.max_hp=0;
     actions[1]={1,0x800,40,34};b.update(100900,true);
+    memset(b.grid.data,0,128*64);
+    for(int y=24;y<=44;++y)b.grid.data[y*64+20]=1;
+    b.evaluateKiteAndDodge(false);
+    check(b.hasKiteAim&&b.shouldDodge&&ab(b.kiteCell.y-34)==9,"allow dodge roll in a medium corridor");
     memset(b.grid.data,0,128*64);
     for(int y=28;y<=40;++y)b.grid.data[y*64+20]=1;
     b.evaluateKiteAndDodge(false);
@@ -747,7 +808,7 @@ extern "C" void StartChecks(){
     b.snap.player.grid_x=10;b.snap.player.world_x=100;ents=0;tiles=0;roomsMode=1;roomRev=2;b.snap.area_change_counter++;b.update(1000,true);
     check(b.hasGoal&&b.goalKind==GoalAreaRoom&&b.intent==2,"AreaGraph boss room navigation");
     roomsMode=0;b.navMode=NavAuto;b.snap.area_change_counter++;roomRev=3;b.update(1100,true);
-    check(!b.hasGoal&&!b.intent&&!b.route->state,"wait instead of exploring when no boss is known");
+    check(b.hasGoal&&b.goalKind==GoalFrontier&&b.intent==2,"explore map frontier when no boss is known");
     checkAuto();
     checkEvasion();
     BossRotation rotation{};
@@ -777,7 +838,7 @@ extern "C" void StartChecks(){
     Hotkeys::label(5,lblBuf);
     check(!strcmp(lblBuf,"Mouse 4"),"Hotkeys::label writes Mouse 4 into caller buffer");
     auto info=PluginSDK_GetInfo();
-    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.5"),"DLL metadata 4.0.5");
+    check(info&&info->sdk_version==6&&info->imgui_version_num==19300&&!strcmp(info->id,"Walker")&&!strcmp(info->version,"4.0.6"),"DLL metadata 4.0.6");
     auto* plugin=CreatePlugin();check(plugin&&!strcmp(plugin->GetName(),"Walker")&&plugin->WantsOverlay(),"native factory and virtual dispatch");
     auto* ctx=newContext();auto* overlay=newContext();
     ImGui::SetCurrentContext(ctx);
